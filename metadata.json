@@ -1,0 +1,6 @@
+{
+  "name": "JAMB Examination Intelligence Platform",
+  "description": "Structured analytics, curriculum intelligence, and adaptive preparation platform for the JAMB Unified Tertiary Matriculation Examination.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
