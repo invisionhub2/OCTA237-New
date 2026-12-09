@@ -10,7 +10,7 @@ import {
   type SyllabusVersion,
 } from '../../../domain/curriculum/entities.ts';
 import { flattenVisibleTree } from '../../../domain/curriculum/syllabus-tree.ts';
-import { ApiClientError, apiClient } from '../../../infrastructure/http/api-client.ts';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import {
   Button,
   EmptyState,
@@ -22,6 +22,7 @@ import {
   SkeletonRows,
   Textarea,
 } from '../../design-system/primitives.tsx';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
 interface SyllabusExplorerViewProps {
@@ -41,6 +42,7 @@ export default function SyllabusExplorerView({
   selectedVersionId,
   onSelectContext,
 }: SyllabusExplorerViewProps) {
+  const { workspaceGateway } = useBrowserServices();
   const { can, user } = useAuth();
   const canEditDraft = can(Permission.SYLLABUS_WRITE_DRAFT);
   const canPublish = can(Permission.SYLLABUS_PUBLISH);
@@ -82,7 +84,7 @@ export default function SyllabusExplorerView({
     let active = true;
     void (async () => {
       try {
-        const page = await apiClient.listSubjects({ limit: 100 });
+        const page = await workspaceGateway.listSubjects({ limit: 100 });
         if (!active) {
           return;
         }
@@ -95,7 +97,7 @@ export default function SyllabusExplorerView({
         }
       } catch (err) {
         if (active) {
-          setError(err instanceof ApiClientError ? err.message : 'Unable to load subjects.');
+          setError(err instanceof ClientGatewayError ? err.message : 'Unable to load subjects.');
           setLoading(false);
         }
       }
@@ -103,7 +105,7 @@ export default function SyllabusExplorerView({
     return () => {
       active = false;
     };
-  }, [selectedSubjectId, onSelectContext, user?.id]);
+  }, [workspaceGateway, selectedSubjectId, onSelectContext, user?.id]);
 
   const loadVersionsAndTree = useCallback(async () => {
     if (!selectedSubjectId) {
@@ -113,7 +115,7 @@ export default function SyllabusExplorerView({
     setLoading(true);
     setError(null);
     try {
-      const versionResp = await apiClient.listSubjectVersions(selectedSubjectId);
+      const versionResp = await workspaceGateway.listSubjectVersions(selectedSubjectId);
       setVersions(versionResp.versions);
 
       const resolvedVersionId =
@@ -128,7 +130,7 @@ export default function SyllabusExplorerView({
       }
 
       if (resolvedVersionId) {
-        const tree = await apiClient.getVersionTree(resolvedVersionId);
+        const tree = await workspaceGateway.getVersionTree(resolvedVersionId);
         setTreeData(tree);
         setExpandedIds(new Set(tree.flatTopics.map((t) => t.id)));
         setActiveTopicId((prev) =>
@@ -139,12 +141,12 @@ export default function SyllabusExplorerView({
         setActiveTopicId(null);
       }
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Unable to load syllabus tree.');
+      setError(err instanceof ClientGatewayError ? err.message : 'Unable to load syllabus tree.');
       setTreeData(null);
     } finally {
       setLoading(false);
     }
-  }, [selectedSubjectId, selectedVersionId, onSelectContext]);
+  }, [workspaceGateway, selectedSubjectId, selectedVersionId, onSelectContext]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -211,7 +213,7 @@ export default function SyllabusExplorerView({
     setSubmitting(true);
     setError(null);
     try {
-      const created = await apiClient.createDraftVersion(selectedSubjectId, {
+      const created = await workspaceGateway.createDraftVersion(selectedSubjectId, {
         versionLabel: draftLabel.trim(),
         effectiveYear: Number(draftYear),
         changeSummary: draftSummary.trim(),
@@ -222,7 +224,7 @@ export default function SyllabusExplorerView({
       setFeedback(`Draft v${created.versionLabel} created.`);
       onSelectContext(selectedSubjectId, created.id);
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Unable to create draft version.');
+      setError(err instanceof ClientGatewayError ? err.message : 'Unable to create draft version.');
     } finally {
       setSubmitting(false);
     }
@@ -246,7 +248,7 @@ export default function SyllabusExplorerView({
 
     try {
       if (editingTopic) {
-        await apiClient.updateTopic(editingTopic.id, {
+        await workspaceGateway.updateTopic(editingTopic.id, {
           parentTopicId: topicParentId || null,
           title: topicTitle.trim(),
           description: topicDesc.trim(),
@@ -257,7 +259,7 @@ export default function SyllabusExplorerView({
         });
         setFeedback(`Updated topic ${editingTopic.topicCode}.`);
       } else {
-        const created = await apiClient.createTopic(currentVersion.id, {
+        const created = await workspaceGateway.createTopic(currentVersion.id, {
           parentTopicId: topicParentId || null,
           topicCode: topicCode.trim().toUpperCase(),
           title: topicTitle.trim(),
@@ -273,7 +275,7 @@ export default function SyllabusExplorerView({
       setTopicModalOpen(false);
       await loadVersionsAndTree();
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to save topic.');
+      setError(err instanceof ClientGatewayError ? err.message : 'Failed to save topic.');
     } finally {
       setSubmitting(false);
     }
@@ -282,11 +284,11 @@ export default function SyllabusExplorerView({
   const handleDeleteTopic = async (topicId: string, code: string) => {
     setError(null);
     try {
-      await apiClient.deleteTopic(topicId);
+      await workspaceGateway.deleteTopic(topicId);
       setFeedback(`Removed topic ${code} and its subtopics.`);
       await loadVersionsAndTree();
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to delete topic.');
+      setError(err instanceof ClientGatewayError ? err.message : 'Failed to delete topic.');
     }
   };
 
@@ -297,7 +299,7 @@ export default function SyllabusExplorerView({
     setSubmitting(true);
     setError(null);
     try {
-      const published = await apiClient.publishVersion(
+      const published = await workspaceGateway.publishVersion(
         currentVersion.id,
         currentVersion.lockVersion,
       );
@@ -307,7 +309,7 @@ export default function SyllabusExplorerView({
       );
       await loadVersionsAndTree();
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Publishing failed.');
+      setError(err instanceof ClientGatewayError ? err.message : 'Publishing failed.');
     } finally {
       setSubmitting(false);
     }

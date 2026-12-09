@@ -1,9 +1,29 @@
 import type { AuditLogRecord, PublicUser } from '../../application/ports/auth.repository.port.ts';
+import {
+  ClientGatewayError,
+  type BrowserAuthGateway,
+  type BrowserWorkspaceGateway,
+} from '../../application/ports/browser-workspace.port.ts';
 import type { DeadLetterJobRecord } from '../../application/ports/job-queue.port.ts';
+import type {
+  ErrorMonitorRecord,
+  MetricsSnapshot,
+} from '../../application/ports/notifications.port.ts';
 import type { SessionAuthResult } from '../../application/services/auth.service.ts';
 import type { SyllabusTreeResponse } from '../../application/services/curriculum.service.ts';
 import type { MediaAssetWithVariants } from '../../application/services/media.service.ts';
+import type { AnalyticsDatasetDetail } from '../../domain/analytics/entities.ts';
 import type { Permission, Role } from '../../domain/auth/rbac.ts';
+import type {
+  EntitlementSnapshot,
+  PaymentProviderKey,
+  PaymentTransactionRecord,
+  PlanCode,
+  SubscriptionPlan,
+  SubscriptionRecord,
+} from '../../domain/billing/entities.ts';
+import type { ExamConfig, ExamSession, ExamSessionDetail } from '../../domain/cbt/entities.ts';
+import type { ExamSessionStatus } from '../../domain/cbt/state-machine.ts';
 import type {
   Subject,
   SubjectCategory,
@@ -15,28 +35,18 @@ import type {
 import type { ImportFormat } from '../../domain/curriculum/import-strategies.ts';
 import type { ExtractionJob, ExtractionSegmentRecord } from '../../domain/extraction/entities.ts';
 import type { ExtractionJobStatus } from '../../domain/extraction/state-machine.ts';
+import type { StudentMasteryOverview } from '../../domain/mastery/entities.ts';
+import type { MasteryStrategyKey } from '../../domain/mastery/strategies.ts';
 import type {
   MediaAsset,
   MediaAssetStatus,
   ResponsiveMediaVariants,
 } from '../../domain/media/entities.ts';
+import type { NotificationRecord } from '../../domain/notifications/entities.ts';
 import type { CursorPage } from '../../domain/pagination/cursor.ts';
-import type { ContentBlock } from '../../domain/questions/content-blocks.ts';
-import type { AnalyticsDatasetDetail } from '../../domain/analytics/entities.ts';
-import type {
-  EntitlementSnapshot,
-  PaymentProviderKey,
-  PaymentTransactionRecord,
-  PlanCode,
-  SubscriptionPlan,
-  SubscriptionRecord,
-} from '../../domain/billing/entities.ts';
-import type { ExamConfig, ExamSession, ExamSessionDetail } from '../../domain/cbt/entities.ts';
-import type { ExamSessionStatus } from '../../domain/cbt/state-machine.ts';
-import type { StudentMasteryOverview } from '../../domain/mastery/entities.ts';
-import type { MasteryStrategyKey } from '../../domain/mastery/strategies.ts';
 import type { PredictionRun, PredictionRunDetail } from '../../domain/predictions/entities.ts';
 import type { PredictionStrategyKey } from '../../domain/predictions/strategies.ts';
+import type { ContentBlock } from '../../domain/questions/content-blocks.ts';
 import type {
   OptionKey,
   QuestionDifficulty,
@@ -45,28 +55,18 @@ import type {
   QuestionVersionStatus,
   QuestionWithActiveVersion,
 } from '../../domain/questions/entities.ts';
-import type { ErrorMonitorRecord } from '../../application/ports/notifications.port.ts';
-import type { NotificationRecord } from '../../domain/notifications/entities.ts';
 import type { OfflineOutboxOperation, SyncOperationOutcome } from '../../domain/sync/conflict.ts';
 import { getClientConfig } from '../config/env.ts';
-import type { MetricsSnapshot } from '../monitoring/metrics-registry.ts';
 
-export class ApiClientError extends Error {
-  public readonly statusCode: number;
-  public readonly code: string;
-  public readonly details?: Readonly<Record<string, unknown>>;
-
+export class ApiClientError extends ClientGatewayError {
   constructor(
     message: string,
     statusCode: number,
     code: string,
     details?: Readonly<Record<string, unknown>>,
   ) {
-    super(message);
+    super(message, statusCode, code, details);
     this.name = 'ApiClientError';
-    this.statusCode = statusCode;
-    this.code = code;
-    this.details = details;
   }
 }
 
@@ -152,7 +152,11 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
   return qs ? `?${qs}` : '';
 }
 
-export const apiClient = {
+export const apiClient: BrowserAuthGateway & BrowserWorkspaceGateway = {
+  // Token holder (strictly in-memory)
+  setBearerToken: setAuthToken,
+  getBearerToken: getAuthToken,
+
   // Auth
   getBootstrapStatus: () =>
     request<{ readonly needsAdminBootstrap: boolean }>('/auth/bootstrap-status'),

@@ -133,8 +133,8 @@ export class GeminiClassifierAdapter implements AiClassifierPort {
       const rawText = response.text?.trim();
       if (!rawText) {
         throw new ExternalServiceError(
-          'Gemini classification returned an empty response.',
           this.providerName,
+          'Gemini classification returned an empty response.',
         );
       }
 
@@ -142,8 +142,8 @@ export class GeminiClassifierAdapter implements AiClassifierPort {
       const validated = aiClassificationSchema.safeParse(parsedJson);
       if (!validated.success) {
         throw new ExternalServiceError(
-          `Gemini output failed structured schema validation: ${validated.error.issues[0]?.message ?? 'invalid schema'}`,
           this.providerName,
+          `Gemini output failed structured schema validation: ${validated.error.issues[0]?.message ?? 'invalid schema'}`,
         );
       }
 
@@ -153,8 +153,8 @@ export class GeminiClassifierAdapter implements AiClassifierPort {
         throw error;
       }
       throw new ExternalServiceError(
-        `Gemini classification failed: ${error instanceof Error ? error.message : 'unknown error'}`,
         this.providerName,
+        `Gemini classification failed: ${error instanceof Error ? error.message : 'unknown error'}`,
         error,
       );
     }

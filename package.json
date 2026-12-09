@@ -1,5 +1,5 @@
 {
-  "name": "react-example",
+  "name": "octa237",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -10,17 +10,18 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit && eslint .",
+    "arch:check": "tsx scripts/check-architecture.ts",
+    "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "tsx --test \"src/**/__tests__/**/*.test.ts\"",
-    "test:watch": "tsx --test --watch \"src/**/__tests__/**/*.test.ts\"",
+    "test": "tsx --test \"src/**/__tests__/**/*.test.ts\" \"scripts/**/__tests__/**/*.test.ts\" \"tests/**/*.test.ts\"",
+    "test:watch": "tsx --test --watch \"src/**/__tests__/**/*.test.ts\" \"scripts/**/__tests__/**/*.test.ts\" \"tests/**/*.test.ts\"",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:seed": "tsx src/db/seed.ts",
-    "check": "npm run typecheck && npm run lint && npm run format:check && npm run test"
+    "check": "npm run typecheck && npm run arch:check && npm run lint && npm run format:check && npm run test && npm run build"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

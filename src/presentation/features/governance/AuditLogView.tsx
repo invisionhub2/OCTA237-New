@@ -2,7 +2,7 @@ import { Search } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { AuditLogRecord } from '../../../application/ports/auth.repository.port.ts';
 import { Permission, ROLE_LABELS } from '../../../domain/auth/rbac.ts';
-import { ApiClientError, apiClient } from '../../../infrastructure/http/api-client.ts';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import {
   Button,
   EmptyState,
@@ -11,9 +11,11 @@ import {
   Select,
   SkeletonRows,
 } from '../../design-system/primitives.tsx';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
 export default function AuditLogView() {
+  const { workspaceGateway } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const canReadAudit = can(Permission.AUDIT_READ);
 
@@ -36,7 +38,7 @@ export default function AuditLogView() {
       }
       setError(null);
       try {
-        const page = await apiClient.listAuditLogs({
+        const page = await workspaceGateway.listAuditLogs({
           cursor,
           limit: 25,
           resourceType: resourceType || undefined,
@@ -46,12 +48,12 @@ export default function AuditLogView() {
         setNextCursor(page.nextCursor);
         setHasMore(page.hasMore);
       } catch (err) {
-        setError(err instanceof ApiClientError ? err.message : 'Unable to load audit logs.');
+        setError(err instanceof ClientGatewayError ? err.message : 'Unable to load audit logs.');
       } finally {
         setLoading(false);
       }
     },
-    [canReadAudit, resourceType, actionSearch],
+    [workspaceGateway, canReadAudit, resourceType, actionSearch],
   );
 
   useEffect(() => {

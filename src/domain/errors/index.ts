@@ -13,7 +13,7 @@ export {
   isAppError,
   normalizeError,
   type AppErrorOptions,
-  type ErrorPayload,
+  type SafeErrorPayload,
 } from './app-error.ts';
 export {
   err,

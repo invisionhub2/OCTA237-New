@@ -2,7 +2,7 @@ import { Search } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { PublicUser } from '../../../application/ports/auth.repository.port.ts';
 import { Permission, ROLE_LABELS, Role } from '../../../domain/auth/rbac.ts';
-import { ApiClientError, apiClient } from '../../../infrastructure/http/api-client.ts';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import {
   Button,
   EmptyState,
@@ -11,9 +11,11 @@ import {
   Select,
   SkeletonRows,
 } from '../../design-system/primitives.tsx';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
 export default function AccessControlView() {
+  const { workspaceGateway } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const canReadUsers = can(Permission.USER_READ);
   const canManageRoles = can(Permission.USER_MANAGE_ROLES);
@@ -38,7 +40,7 @@ export default function AccessControlView() {
       }
       setError(null);
       try {
-        const page = await apiClient.listUsers({
+        const page = await workspaceGateway.listUsers({
           cursor,
           limit: 20,
           role: roleFilter ? (roleFilter as Role) : undefined,
@@ -48,12 +50,12 @@ export default function AccessControlView() {
         setNextCursor(page.nextCursor);
         setHasMore(page.hasMore);
       } catch (err) {
-        setError(err instanceof ApiClientError ? err.message : 'Unable to load users.');
+        setError(err instanceof ClientGatewayError ? err.message : 'Unable to load users.');
       } finally {
         setLoading(false);
       }
     },
-    [canReadUsers, roleFilter, search],
+    [workspaceGateway, canReadUsers, roleFilter, search],
   );
 
   useEffect(() => {
@@ -77,14 +79,14 @@ export default function AccessControlView() {
     setError(null);
     setFeedback(null);
     try {
-      const updated = await apiClient.updateUserRole(target.id, {
+      const updated = await workspaceGateway.updateUserRole(target.id, {
         role: nextRole,
         expectedLockVersion: target.lockVersion,
       });
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
       setFeedback(`Updated ${updated.email} to ${ROLE_LABELS[updated.role]}.`);
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Unable to update role.');
+      setError(err instanceof ClientGatewayError ? err.message : 'Unable to update role.');
     }
   };
 
@@ -92,7 +94,7 @@ export default function AccessControlView() {
     setError(null);
     setFeedback(null);
     try {
-      const updated = await apiClient.updateUserStatus(target.id, {
+      const updated = await workspaceGateway.updateUserStatus(target.id, {
         isActive: !target.isActive,
         expectedLockVersion: target.lockVersion,
       });
@@ -103,7 +105,9 @@ export default function AccessControlView() {
           : `Deactivated ${updated.email} and revoked active sessions.`,
       );
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Unable to update account status.');
+      setError(
+        err instanceof ClientGatewayError ? err.message : 'Unable to update account status.',
+      );
     }
   };
 

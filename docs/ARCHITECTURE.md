@@ -1,0 +1,103 @@
+# System Architecture & Technical Specification — OCTA237 JAMB Examination Intelligence Platform
+
+## 1. System Overview
+
+The **OCTA237 JAMB Examination Intelligence Platform** is a production-grade, enterprise-scale Modular Monolith designed for high-concurrency UTME mock examinations, curriculum governance, predictive syllabus analytics, confidence-weighted mastery tracking, web-verified payment processing, offline-first PWA sync, and asynchronous notification delivery.
+
+### Core Objectives
+
+- **Strict Clean Architecture:** Enforced unidirectional dependency flow from presentation to domain core via AST-validated port abstractions (`scripts/check-architecture.ts`).
+- **Server-Authoritative Timing & Scoring:** Elimination of client-side result manipulation through server-authoritative CBT session timers, mulberry32 seeded question selection, and atomic Drizzle transactions.
+- **Resilient Offline Operations:** Bounded IndexedDB outbox synchronization with operation deduplication and base-version conflict resolution.
+- **Comprehensive Observability:** Capped O(1) metrics rings, structured error monitoring, and dead-letter queue recovery.
+
+---
+
+## 2. Mermaid Architecture Diagrams
+
+### A. System Context & Module Boundaries
+
+```mermaid
+graph TD
+    Client[Browser PWA / React SPA] -->|HTTP /api/v1 + Bearer Token in JS Memory| Server[Express Server (server.ts)]
+    Client -->|IndexedDB Offline Storage & Outbox| PWA[Service Worker & Offline Exam Packs]
+
+    subgraph Modular Monolith (Node.js + TypeScript)
+        Server --> API[Express Router & Middleware]
+        API --> Container[Server Composition Root (container.ts)]
+        Container --> AppServices[Application Use-Case Services]
+        AppServices --> Domain[Domain Entities, Value Objects & State Machines]
+        AppServices --> InfraAdapters[Infrastructure Adapters & Drizzle ORM]
+    end
+
+    InfraAdapters --> DB[(Supabase PostgreSQL)]
+    InfraAdapters --> Redis[(Redis Cache / BullMQ Queue)]
+    InfraAdapters --> Python[Python Analytics Service (Docker)]
+    InfraAdapters --> Pay[Paystack & Flutterwave Gateways]
+    InfraAdapters --> Email[Resend SMTP / Notification Providers]
+```
+
+### B. Clean Architecture Dependency & Composition Roots
+
+```mermaid
+graph LR
+    Domain[Domain Layer (Purets)] <-- Application[Application Layer (Ports & Use Cases)]
+    Presentation[Presentation Layer (React UI & Facades)] -->|Injected via React Context| Application
+    Infrastructure[Infrastructure Adapters (Drizzle, Cache, Queues)] -->|Implements Ports| Application
+    BrowserRoot[Browser Composition Root (browser-container.ts)] --> Presentation
+    ServerRoot[Server Composition Root (container.ts)] --> Server[Express Server]
+```
+
+### C. Request Lifecycle, Outbox & Worker Processing
+
+```mermaid
+sequenceDiagram
+    participant Client as React Client
+    participant API as Express API Router
+    participant Svc as Application Service
+    participant Bus as EventBus (In-Process)
+    participant Outbox as Transactional Outbox
+    participant Worker as Background Worker Queue
+    participant DB as PostgreSQL Database
+
+    Client->>API: POST /api/v1/cbt/sessions/{id}/submit
+    API->>Svc: finalizeSession(actor, sessionId)
+    Svc->>DB: Atomic Transaction (Grade session, update mastery, record audit log)
+    DB-->>Svc: Transaction Committed
+    Svc->>Bus: Emit cbt.exam_graded event
+    Bus->>Outbox: Record domain_outbox_events (idempotencyKey)
+    Svc-->>API: Return graded session detail
+    API-->>Client: 200 OK (Score & analytics)
+
+    Note over Outbox,Worker: Asynchronous Background Processing
+    Worker->>Outbox: Poll pending outbox events
+    Worker->>Worker: Enqueue notification dispatch job (3 retries + DLQ)
+    Worker->>DB: Mark outbox event PROCESSED
+```
+
+---
+
+## 3. Implemented vs. Planned Architectural Scope
+
+| Architectural Module                     | Status      | Implementation Details                                                                                                                     |
+| :--------------------------------------- | :---------- | :----------------------------------------------------------------------------------------------------------------------------------------- |
+| **Domain Core & RBAC**                   | Implemented | 5 roles, permission matrix, `AppError` typed hierarchy, `Result<T,E>` type, Zod validations.                                               |
+| **Syllabus Governance & Immutability**   | Implemented | Adjacency list, recursive CTEs, FNV-1a checksums, Strategy pattern JSON/CSV import, version cache rotation.                                |
+| **Server-Authoritative CBT Engine**      | Implemented | Session state machine (`CREATED`->`IN_PROGRESS`->`GRADED`), mulberry32 seeded question selection, idempotency keys, autosave.              |
+| **Historical & Python Analytics**        | Implemented | Pandas/NumPy Python HTTP adapter with local TypeScript group-by fallback, explicit missing-year traceability (`2020`).                     |
+| **Calibrated Predictions & Backtesting** | Implemented | Feature engineering, min-max scaling, ensemble/trend strategies, rolling-origin expanding backtest, Brier score, calibration curves.       |
+| **Mastery & Adaptive Study Plans**       | Implemented | Event-driven incremental updates (`cbt.exam_graded`), Beta(2,2) shrinkage, 90% Wilson intervals, BKT strategy, priority ranking.           |
+| **Webhook-First Billing & Ledger**       | Implemented | Paystack & Flutterwave adapters, raw-body HMAC-SHA512 / verif-hash timing-safe verification, append-only ledger, signed entitlements.      |
+| **Offline-First PWA Sync**               | Implemented | IndexedDB structured storage (`jamb_intel_offline_db`), bounded batch outbox (`<=50`), receipt deduplication, version conflict resolution. |
+| **Notifications & Observability**        | Implemented | Event outbox, job queue with backoff/DLQ, HTTP latency percentiles, structured error monitor, Prometheus metric exposition.                |
+| **Browser Dependency Inversion**         | Implemented | `BrowserAppDependencies` port contract, `BrowserAuthFacade`, browser composition root, zero infrastructure imports in React views.         |
+| **AST Architecture Boundary Checker**    | Implemented | TypeScript AST parser (`scripts/check-architecture.ts`) enforced on every CI build and unit-tested in `scripts/__tests__/`.                |
+
+---
+
+## 4. Security & Compliance Standards
+
+- **Secret Isolation:** API keys, database URLs, and payment webhook secrets reside strictly in server-side `process.env`. Browser bundles receive only `VITE_` public variables.
+- **Memory-Bound Tokens:** Authentication bearer tokens remain exclusively in JavaScript closure memory (never persisted in `localStorage` or `sessionStorage`).
+- **Timing-Safe Cryptography:** HMAC signatures (`x-paystack-signature`, `verif-hash`) and password hashes (`scrypt`) are validated using `crypto.timingSafeEqual`.
+- **Fail-Fast Production Startup:** Missing or misconfigured PostgreSQL `DATABASE_URL` under `NODE_ENV=production` or `staging` throws a fatal `ConfigurationError` instantly.

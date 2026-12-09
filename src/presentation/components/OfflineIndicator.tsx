@@ -1,9 +1,9 @@
 import { RefreshCw, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { offlineDb } from '../../infrastructure/offline/indexed-db.ts';
-import { flushOfflineOutbox } from '../../infrastructure/offline/outbox-sync.ts';
+import { useBrowserServices } from '../context/BrowserServicesContext.tsx';
 
 export function OfflineIndicator({ onSyncComplete }: { readonly onSyncComplete?: () => void }) {
+  const { offlineStorage, offlineSync } = useBrowserServices();
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
@@ -12,7 +12,7 @@ export function OfflineIndicator({ onSyncComplete }: { readonly onSyncComplete?:
   useEffect(() => {
     let active = true;
     const refreshQueue = () => {
-      void offlineDb.listOutbox().then((items) => {
+      void offlineStorage.listOutbox().then((items) => {
         if (active) {
           setPendingCount(items.length);
         }
@@ -21,7 +21,7 @@ export function OfflineIndicator({ onSyncComplete }: { readonly onSyncComplete?:
 
     const handleOnline = () => {
       setIsOnline(true);
-      void flushOfflineOutbox().then(() => {
+      void offlineSync.flushOutbox().then(() => {
         refreshQueue();
         onSyncComplete?.();
       });
@@ -42,7 +42,7 @@ export function OfflineIndicator({ onSyncComplete }: { readonly onSyncComplete?:
       window.removeEventListener('offline', handleOffline);
       window.clearInterval(interval);
     };
-  }, [onSyncComplete]);
+  }, [offlineStorage, offlineSync, onSyncComplete]);
 
   if (isOnline && pendingCount === 0) {
     return null;

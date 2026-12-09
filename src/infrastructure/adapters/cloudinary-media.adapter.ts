@@ -81,8 +81,8 @@ export class CloudinaryMediaAdapter implements CloudinaryMediaPort {
       response = await fetch(endpoint, { method: 'POST', body: form });
     } catch (error) {
       throw new ExternalServiceError(
-        `Cloudinary upload network error: ${error instanceof Error ? error.message : 'unknown error'}`,
         this.providerName,
+        `Upload network error: ${error instanceof Error ? error.message : 'unknown error'}`,
         error,
       );
     }
@@ -93,8 +93,8 @@ export class CloudinaryMediaAdapter implements CloudinaryMediaPort {
       parsed = JSON.parse(bodyText) as Record<string, unknown>;
     } catch {
       throw new ExternalServiceError(
-        'Unexpected non-JSON response from Cloudinary.',
         this.providerName,
+        'Unexpected non-JSON response from Cloudinary.',
       );
     }
 
@@ -103,7 +103,7 @@ export class CloudinaryMediaAdapter implements CloudinaryMediaPort {
         typeof (parsed.error as { message?: unknown } | undefined)?.message === 'string'
           ? (parsed.error as { message: string }).message
           : `Cloudinary returned status ${response.status}.`;
-      throw new ExternalServiceError(errMsg, this.providerName);
+      throw new ExternalServiceError(this.providerName, errMsg);
     }
 
     const authoritativePublicId =
@@ -137,8 +137,8 @@ export class CloudinaryMediaAdapter implements CloudinaryMediaPort {
     const response = await fetch(endpoint, { method: 'POST', body: form });
     if (!response.ok) {
       throw new ExternalServiceError(
-        `Cloudinary destroy failed with status ${response.status}.`,
         this.providerName,
+        `Cloudinary destroy failed with status ${response.status}.`,
       );
     }
   }

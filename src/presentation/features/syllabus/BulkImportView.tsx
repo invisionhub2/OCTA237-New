@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Permission } from '../../../domain/auth/rbac.ts';
 import type { SubjectWithVersionSummary } from '../../../domain/curriculum/entities.ts';
 import type { ImportFormat } from '../../../domain/curriculum/import-strategies.ts';
-import { ApiClientError, apiClient } from '../../../infrastructure/http/api-client.ts';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import {
   Button,
   EmptyState,
@@ -12,6 +12,7 @@ import {
   Select,
   Textarea,
 } from '../../design-system/primitives.tsx';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
 const SAMPLE_JSON = JSON.stringify(
@@ -63,6 +64,7 @@ interface BulkImportViewProps {
 }
 
 export default function BulkImportView({ onOpenSyllabus }: BulkImportViewProps) {
+  const { workspaceGateway } = useBrowserServices();
   const { can, openAuthModal, user } = useAuth();
   const canImport = can(Permission.SYLLABUS_IMPORT_BULK);
 
@@ -83,7 +85,7 @@ export default function BulkImportView({ onOpenSyllabus }: BulkImportViewProps) 
     }
     void (async () => {
       try {
-        const page = await apiClient.listSubjects({ limit: 100 });
+        const page = await workspaceGateway.listSubjects({ limit: 100 });
         const withDraft = page.items.filter((s) => s.hasDraft && s.draftVersionId !== null);
         setSubjectsWithDraft(withDraft);
         if (withDraft[0] && !selectedSubjectId) {
@@ -91,11 +93,12 @@ export default function BulkImportView({ onOpenSyllabus }: BulkImportViewProps) 
         }
       } catch (err) {
         setError({
-          message: err instanceof ApiClientError ? err.message : 'Unable to load draft versions.',
+          message:
+            err instanceof ClientGatewayError ? err.message : 'Unable to load draft versions.',
         });
       }
     })();
-  }, [canImport, selectedSubjectId, user?.id]);
+  }, [workspaceGateway, canImport, selectedSubjectId, user?.id]);
 
   if (!canImport) {
     return (
@@ -118,7 +121,7 @@ export default function BulkImportView({ onOpenSyllabus }: BulkImportViewProps) 
     setError(null);
     setSuccess(null);
     try {
-      const result = await apiClient.bulkImportTopics(targetSubject.draftVersionId, {
+      const result = await workspaceGateway.bulkImportTopics(targetSubject.draftVersionId, {
         format,
         content,
         mode,
@@ -127,7 +130,7 @@ export default function BulkImportView({ onOpenSyllabus }: BulkImportViewProps) 
         `Imported ${result.importedCount} validated topics (${result.totalWeightPercent}% total weight) into ${targetSubject.code} draft.`,
       );
     } catch (err) {
-      if (err instanceof ApiClientError) {
+      if (err instanceof ClientGatewayError) {
         const rawErrors = err.details?.errors;
         setError({
           message: err.message,

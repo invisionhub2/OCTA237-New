@@ -1,32 +1,19 @@
 import { Activity, Bell, Check, RefreshCw, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import type { DeadLetterJobRecord } from '../../../application/ports/job-queue.port.ts';
-import type { ErrorMonitorRecord } from '../../../application/ports/notifications.port.ts';
+import {
+  ClientGatewayError,
+  type MonitoringSnapshot,
+} from '../../../application/ports/browser-workspace.port.ts';
 import { Permission } from '../../../domain/auth/rbac.ts';
 import type { NotificationRecord } from '../../../domain/notifications/entities.ts';
-import type { MetricsSnapshot } from '../../../infrastructure/monitoring/metrics-registry.ts';
-import { ApiClientError, apiClient } from '../../../infrastructure/http/api-client.ts';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { Button, EmptyState, InlineAlert, SkeletonRows } from '../../design-system/primitives.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
 type MonitoringTab = 'inbox' | 'telemetry';
 
-interface MonitoringSnapshotState {
-  readonly storageBackend: 'postgres' | 'memory';
-  readonly queue: {
-    readonly backend: 'bullmq' | 'in-process';
-    readonly activeWorkers: number;
-    readonly deadLetterCount: number;
-  };
-  readonly metrics: MetricsSnapshot;
-  readonly recentErrors: readonly ErrorMonitorRecord[];
-  readonly totalCapturedErrors: number;
-  readonly pendingOutboxCount: number;
-  readonly recentDeliveries: readonly NotificationRecord[];
-  readonly notificationDeadLetters: readonly DeadLetterJobRecord[];
-}
-
 export default function NotificationsAndMonitoringView() {
+  const { workspaceGateway } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const canReadInbox = can(Permission.NOTIFICATION_READ);
   const canReadTelemetry = can(Permission.MONITORING_READ);
@@ -35,7 +22,7 @@ export default function NotificationsAndMonitoringView() {
   const [tab, setTab] = useState<MonitoringTab>('inbox');
   const [notifications, setNotifications] = useState<readonly NotificationRecord[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [telemetry, setTelemetry] = useState<MonitoringSnapshotState | null>(null);
+  const [telemetry, setTelemetry] = useState<MonitoringSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,20 +39,22 @@ export default function NotificationsAndMonitoringView() {
     setError(null);
     try {
       const [inboxData, telemetryData] = await Promise.all([
-        apiClient.listNotifications(),
-        canReadTelemetry ? apiClient.getMonitoringSnapshot() : Promise.resolve(null),
+        workspaceGateway.listNotifications(),
+        canReadTelemetry ? workspaceGateway.getMonitoringSnapshot() : Promise.resolve(null),
       ]);
       setNotifications(inboxData.items);
       setUnreadCount(inboxData.unreadCount);
       setTelemetry(telemetryData);
     } catch (err) {
       setError(
-        err instanceof ApiClientError ? err.message : 'Unable to load notifications and telemetry.',
+        err instanceof ClientGatewayError
+          ? err.message
+          : 'Unable to load notifications and telemetry.',
       );
     } finally {
       setLoading(false);
     }
-  }, [canReadInbox, canReadTelemetry]);
+  }, [canReadInbox, canReadTelemetry, workspaceGateway]);
 
   useEffect(() => {
     let active = true;
@@ -78,8 +67,8 @@ export default function NotificationsAndMonitoringView() {
       }
       try {
         const [inboxData, telemetryData] = await Promise.all([
-          apiClient.listNotifications(),
-          canReadTelemetry ? apiClient.getMonitoringSnapshot() : Promise.resolve(null),
+          workspaceGateway.listNotifications(),
+          canReadTelemetry ? workspaceGateway.getMonitoringSnapshot() : Promise.resolve(null),
         ]);
         if (!active) {
           return;
@@ -93,7 +82,7 @@ export default function NotificationsAndMonitoringView() {
           return;
         }
         setError(
-          err instanceof ApiClientError
+          err instanceof ClientGatewayError
             ? err.message
             : 'Unable to load notifications and telemetry.',
         );
@@ -107,18 +96,20 @@ export default function NotificationsAndMonitoringView() {
     return () => {
       active = false;
     };
-  }, [canReadInbox, canReadTelemetry]);
+  }, [canReadInbox, canReadTelemetry, workspaceGateway]);
 
   const handleMarkRead = async (notificationId: string) => {
     setBusyAction(notificationId);
     setError(null);
     setNotice(null);
     try {
-      const updated = await apiClient.markNotificationRead(notificationId);
+      const updated = await workspaceGateway.markNotificationRead(notificationId);
       setNotifications((prev) => prev.map((item) => (item.id === notificationId ? updated : item)));
       setUnreadCount((prev) => Math.max(0, prev - 1));
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Unable to mark notification read.');
+      setError(
+        err instanceof ClientGatewayError ? err.message : 'Unable to mark notification read.',
+      );
     } finally {
       setBusyAction(null);
     }
@@ -129,13 +120,13 @@ export default function NotificationsAndMonitoringView() {
     setError(null);
     setNotice(null);
     try {
-      const outcome = await apiClient.flushNotificationOutbox();
+      const outcome = await workspaceGateway.flushNotificationOutbox();
       setNotice(
         `Flushed ${outcome.processedCount} outbox event(s); ${outcome.pendingRemaining} remaining.`,
       );
       await refreshData();
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Outbox flush failed.');
+      setError(err instanceof ClientGatewayError ? err.message : 'Outbox flush failed.');
     } finally {
       setBusyAction(null);
     }
@@ -146,7 +137,7 @@ export default function NotificationsAndMonitoringView() {
     setError(null);
     setNotice(null);
     try {
-      const outcome = await apiClient.retryNotificationDeadLetter(deadLetterId);
+      const outcome = await workspaceGateway.retryNotificationDeadLetter(deadLetterId);
       setNotice(
         outcome.requeued
           ? 'Dead-letter notification re-queued for asynchronous delivery.'
@@ -154,7 +145,9 @@ export default function NotificationsAndMonitoringView() {
       );
       await refreshData();
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to requeue dead-letter job.');
+      setError(
+        err instanceof ClientGatewayError ? err.message : 'Failed to requeue dead-letter job.',
+      );
     } finally {
       setBusyAction(null);
     }

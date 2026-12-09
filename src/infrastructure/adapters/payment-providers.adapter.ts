@@ -4,6 +4,7 @@ import type {
   PaymentInitRequest,
   PaymentInitResponse,
   PaymentProviderAdapter,
+  PaymentProviderRegistry,
 } from '../../application/ports/billing.port.ts';
 import type { Logger } from '../../application/ports/logger.port.ts';
 import type { PaymentProviderKey } from '../../domain/billing/entities.ts';
@@ -238,7 +239,7 @@ export class FlutterwaveAdapter implements PaymentProviderAdapter {
 /**
  * Strategy Factory for selecting payment providers without modifying billing orchestration logic.
  */
-export class PaymentProviderFactory {
+export class PaymentProviderFactory implements PaymentProviderRegistry {
   private readonly paystack: PaystackAdapter;
   private readonly flutterwave: FlutterwaveAdapter;
 

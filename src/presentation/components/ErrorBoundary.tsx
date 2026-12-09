@@ -25,7 +25,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   public static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
     const normalized = normalizeError(error);
-    const payload = normalized.toPayload();
+    const payload = normalized.toSafePayload();
     return {
       hasError: true,
       message: payload.message,
@@ -36,7 +36,6 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const normalized = normalizeError(error);
     this.props.logger.error('Unhandled presentation error', {
       code: normalized.code,
-      statusCode: normalized.statusCode,
       componentStack: errorInfo.componentStack,
     });
   }

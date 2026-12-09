@@ -36,4 +36,12 @@ describe('redactContext', () => {
     assert.equal(output.label, 'root');
     assert.equal(output.self, '[Circular]');
   });
+
+  it('preserves shared non-circular object references across sibling properties', () => {
+    const shared = { subject: 'Physics', apiKey: 'secret-value' };
+    const output = redactContext({ primary: shared, secondary: shared }) as Record<string, unknown>;
+
+    assert.deepEqual(output.primary, { subject: 'Physics', apiKey: '[REDACTED]' });
+    assert.deepEqual(output.secondary, { subject: 'Physics', apiKey: '[REDACTED]' });
+  });
 });

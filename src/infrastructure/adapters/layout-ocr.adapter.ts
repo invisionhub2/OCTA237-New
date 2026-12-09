@@ -74,8 +74,8 @@ export class LayoutOcrAdapter implements OcrProviderPort {
       const text = response.text?.trim();
       if (!text) {
         throw new ExternalServiceError(
-          'OCR transcription returned empty text for scanned page.',
           this.providerName,
+          'OCR transcription returned empty text for scanned page.',
         );
       }
       return text;
@@ -84,8 +84,8 @@ export class LayoutOcrAdapter implements OcrProviderPort {
         throw error;
       }
       throw new ExternalServiceError(
-        `Scanned image OCR failed: ${error instanceof Error ? error.message : 'unknown error'}`,
         this.providerName,
+        `Scanned image OCR failed: ${error instanceof Error ? error.message : 'unknown error'}`,
         error,
       );
     }

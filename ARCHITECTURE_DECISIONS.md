@@ -266,3 +266,16 @@ This document tracks significant architectural and engineering decisions, the al
 - **Performance Implications:** Production builds serve static Vite assets directly from `dist/` without dev middleware overhead.
 - **Security Implications:** Secrets are injected exclusively via runtime environment variables (`.env` excluded via `.dockerignore`); Postgres, Redis, and Python analytics ports remain unreachable from public interfaces.
 - **Maintenance Implications:** Environment parity across development, staging, and production relies strictly on `.env.example` keys and automated Drizzle migrations (`0000`–`0003`).
+
+---
+
+## ADR-021: Frontend Clean Architecture Compliance & AST Architecture Boundary Checking
+
+- **Status:** Accepted (Phase 1 Architecture Correction)
+- **Problem:** Frontend code in `src/presentation/` previously imported direct database repositories, Express HTTP infrastructure clients (`apiClient`), and IndexedDB modules, violating Clean Architecture and coupling UI features directly to transport/storage concretions.
+- **Chosen Approach:** Extract application-facing browser contracts (`BrowserWorkspaceGateway`, `BrowserAuthGateway`, `BrowserOfflineStorePort`, `BrowserOfflineSyncPort`, `BrowserAppDependencies`) under `src/application/ports/browser-workspace.port.ts`. Encapsulate token state and remote calls in `ApiClient` and `BrowserAuthFacade`. Implement browser composition root (`src/infrastructure/di/browser-container.ts`) injected via React Context (`BrowserServicesProvider`), eliminating all infrastructure/db/server imports from `src/App.tsx` and all `src/presentation/` views. Replace partial ESLint plugin globs with a robust TypeScript AST boundary checker (`scripts/check-architecture.ts`) enforced on every CI build.
+- **Alternatives Considered:** Relying on informal code reviews; partial ESLint glob rules that failed to catch dynamic or re-exported violations.
+- **Rationale:** Guarantees 100% strict adherence to Clean Architecture across both server and client, ensuring presentation components depend only on application port abstractions.
+- **Performance Implications:** Zero runtime overhead; compile-time static AST checks run instantly.
+- **Security Implications:** Token storage remains securely in browser JS module memory (never in `localStorage`/`sessionStorage`), preventing token theft via XSS.
+- **Maintenance Implications:** Automated AST checker (`npm run arch:check`) fails fast on any future architectural boundary violations.

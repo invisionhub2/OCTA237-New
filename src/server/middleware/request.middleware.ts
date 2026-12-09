@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { Logger } from '../../application/ports/logger.port.ts';
-import type { ErrorMonitorPort } from '../../application/ports/notifications.port.ts';
+import type { ErrorMonitorPort, MetricsPort } from '../../application/ports/notifications.port.ts';
+import type { RateLimiterFactory } from '../../application/ports/security.port.ts';
 import type { AuthService } from '../../application/services/auth.service.ts';
 import { assertCan, type AuthenticatedActor, type Permission } from '../../domain/auth/rbac.ts';
 import {
@@ -9,8 +10,7 @@ import {
   RateLimitError,
   normalizeError,
 } from '../../domain/errors/app-error.ts';
-import type { MetricsRegistry } from '../../infrastructure/monitoring/metrics-registry.ts';
-import { SlidingWindowRateLimiter } from '../../infrastructure/security/rate-limiter.ts';
+import { serializeHttpError } from '../http/error-mapper.ts';
 
 export interface PlatformRequest extends Request {
   correlationId: string;
@@ -47,7 +47,7 @@ export function securityHeadersMiddleware(_req: Request, res: Response, next: Ne
   next();
 }
 
-export function createRequestMetricsMiddleware(metrics: MetricsRegistry) {
+export function createRequestMetricsMiddleware(metrics: MetricsPort) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const startNs = process.hrtime.bigint();
     res.on('finish', () => {
@@ -70,8 +70,9 @@ export function createRateLimitMiddleware(params: {
   readonly bucket: string;
   readonly maxRequests: number;
   readonly windowMs: number;
+  readonly createLimiter: RateLimiterFactory;
 }) {
-  const limiter = new SlidingWindowRateLimiter({
+  const limiter = params.createLimiter({
     maxRequests: params.maxRequests,
     windowMs: params.windowMs,
   });
@@ -148,23 +149,27 @@ export function createErrorHandlerMiddleware(logger: Logger, errorMonitor?: Erro
     const typed = req as PlatformRequest;
     const correlationId = typed.correlationId || crypto.randomUUID();
     const normalized = normalizeError(err, correlationId);
+    const serialized = serializeHttpError(normalized);
 
-    if (!normalized.isOperational) {
-      errorMonitor?.captureException({
-        error: err,
-        correlationId,
-        path: req.path,
-        code: normalized.code,
-      });
-      logger.error('Unhandled server error', {
+    if (!normalized.isOperational || normalized.internalMessage) {
+      if (!normalized.isOperational) {
+        errorMonitor?.captureException({
+          error: err,
+          correlationId,
+          path: req.path,
+          code: normalized.code,
+        });
+      }
+      logger.error('Server request error', {
         correlationId,
         path: req.path,
         method: req.method,
         code: normalized.code,
-        error: normalized.message,
+        statusCode: serialized.statusCode,
+        diagnostic: normalized.internalMessage ?? normalized.message,
       });
     }
 
-    res.status(normalized.statusCode).json({ error: normalized.toPayload() });
+    res.status(serialized.statusCode).json(serialized.body);
   };
 }

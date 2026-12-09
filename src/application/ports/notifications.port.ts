@@ -84,3 +84,36 @@ export interface ErrorMonitorPort {
   listRecentErrors(limit: number): readonly ErrorMonitorRecord[];
   getTotalCapturedCount(): number;
 }
+
+export interface RouteMetricSummary {
+  readonly count: number;
+  readonly errors5xx: number;
+  readonly avgDurationMs: number;
+}
+
+export interface MetricsSnapshot {
+  readonly startedAt: string;
+  readonly uptimeSeconds: number;
+  readonly totalRequests: number;
+  readonly totalErrors4xx: number;
+  readonly totalErrors5xx: number;
+  readonly p50LatencyMs: number;
+  readonly p95LatencyMs: number;
+  readonly domainEventsPublished: number;
+  readonly notificationsSent: number;
+  readonly notificationsFailed: number;
+  readonly routeBreakdown: Readonly<Record<string, RouteMetricSummary>>;
+}
+
+export interface MetricsPort {
+  recordHttpRequest(params: {
+    readonly method: string;
+    readonly route: string;
+    readonly statusCode: number;
+    readonly durationMs: number;
+  }): void;
+  recordDomainEvent(): void;
+  recordNotificationOutcome(succeeded: boolean): void;
+  getSnapshot(): MetricsSnapshot;
+  toPrometheusText(): string;
+}

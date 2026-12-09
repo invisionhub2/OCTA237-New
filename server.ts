@@ -3,8 +3,9 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
-import { closeDatabasePool } from './src/db/index.ts';
+import { ConfigurationError, NotFoundError } from './src/domain/errors/app-error.ts';
 import { createAppContainer } from './src/infrastructure/di/container.ts';
+import { serializeHttpError } from './src/server/http/error-mapper.ts';
 import {
   correlationIdMiddleware,
   createErrorHandlerMiddleware,
@@ -32,16 +33,28 @@ async function startServer(): Promise<void> {
     }),
   );
 
-  const container = createAppContainer();
+  let container;
+  try {
+    container = createAppContainer();
+  } catch (error) {
+    if (error instanceof ConfigurationError) {
+      console.error(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          level: 'error',
+          code: error.code,
+          message: error.internalMessage ?? error.message,
+        }),
+      );
+      process.exit(1);
+    }
+    throw error;
+  }
+
   app.use('/api/v1', createApiV1Router(container));
   app.use('/api', (_req, res) => {
-    res.status(404).json({
-      error: {
-        code: 'NOT_FOUND',
-        message: 'API endpoint not found. Use /api/v1/*.',
-        statusCode: 404,
-      },
-    });
+    const serialized = serializeHttpError(new NotFoundError('API endpoint'));
+    res.status(serialized.statusCode).json(serialized.body);
   });
 
   app.use(createErrorHandlerMiddleware(container.logger, container.errorMonitor));
@@ -87,8 +100,7 @@ async function startServer(): Promise<void> {
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
-      await container.jobQueue.close();
-      await closeDatabasePool();
+      await container.close();
       container.logger.info('Graceful shutdown complete', { signal });
       process.exit(0);
     } catch (error) {

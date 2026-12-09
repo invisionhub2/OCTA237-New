@@ -1,18 +1,17 @@
+import type {
+  BrowserOfflineSyncPort,
+  OutboxQueueEntry,
+  SyncFlushSummary,
+} from '../../application/ports/browser-workspace.port.ts';
 import {
   MAX_OFFLINE_SYNC_BATCH_SIZE,
   type OfflineOutboxOperation,
   type SyncOperationOutcome,
 } from '../../domain/sync/conflict.ts';
 import { apiClient, getAuthToken } from '../http/api-client.ts';
-import { offlineDb, type OutboxQueueEntry } from './indexed-db.ts';
+import { offlineDb } from './indexed-db.ts';
 
-export interface SyncFlushSummary {
-  readonly syncedCount: number;
-  readonly duplicateCount: number;
-  readonly conflictCount: number;
-  readonly remainingCount: number;
-  readonly outcomes: readonly SyncOperationOutcome[];
-}
+export type { SyncFlushSummary };
 
 export async function enqueueOfflineOperation(operation: OfflineOutboxOperation): Promise<void> {
   const entry: OutboxQueueEntry = {
@@ -100,3 +99,8 @@ export async function flushOfflineOutbox(): Promise<SyncFlushSummary> {
     outcomes: allOutcomes,
   };
 }
+
+export const offlineSyncAdapter: BrowserOfflineSyncPort = {
+  enqueueOperation: enqueueOfflineOperation,
+  flushOutbox: flushOfflineOutbox,
+};

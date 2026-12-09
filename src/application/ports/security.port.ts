@@ -5,3 +5,18 @@ export interface SecurityCryptoPort {
   hashSessionToken(token: string): string;
   generateId(): string;
 }
+
+export interface RateLimitCheckResult {
+  readonly allowed: boolean;
+  readonly remaining: number;
+  readonly retryAfterSeconds: number;
+}
+
+export interface RateLimiterPort {
+  consume(key: string): RateLimitCheckResult;
+}
+
+export type RateLimiterFactory = (params: {
+  readonly maxRequests: number;
+  readonly windowMs: number;
+}) => RateLimiterPort;

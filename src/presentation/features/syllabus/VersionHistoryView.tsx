@@ -6,7 +6,7 @@ import {
   type SubjectWithVersionSummary,
   type SyllabusVersion,
 } from '../../../domain/curriculum/entities.ts';
-import { ApiClientError, apiClient } from '../../../infrastructure/http/api-client.ts';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import {
   Button,
   EmptyState,
@@ -14,6 +14,7 @@ import {
   Select,
   SkeletonRows,
 } from '../../design-system/primitives.tsx';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
 interface VersionHistoryViewProps {
@@ -31,6 +32,7 @@ export default function VersionHistoryView({
   selectedSubjectId,
   onInspectVersion,
 }: VersionHistoryViewProps) {
+  const { workspaceGateway } = useBrowserServices();
   const { user } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [subjectId, setSubjectId] = useState<string>(selectedSubjectId ?? '');
@@ -41,24 +43,24 @@ export default function VersionHistoryView({
   useEffect(() => {
     void (async () => {
       try {
-        const page = await apiClient.listSubjects({ limit: 100 });
+        const page = await workspaceGateway.listSubjects({ limit: 100 });
         setSubjects(page.items);
         if (!subjectId && page.items[0]) {
           setSubjectId(page.items[0].id);
         }
       } catch (err) {
-        setError(err instanceof ApiClientError ? err.message : 'Unable to load subjects.');
+        setError(err instanceof ClientGatewayError ? err.message : 'Unable to load subjects.');
         setLoading(false);
       }
     })();
-  }, [subjectId, user?.id]);
+  }, [workspaceGateway, subjectId, user?.id]);
 
   useEffect(() => {
     if (!subjectId) {
       return;
     }
     let active = true;
-    void apiClient
+    void workspaceGateway
       .listSubjectVersions(subjectId)
       .then((resp) => {
         if (active) {
@@ -68,7 +70,9 @@ export default function VersionHistoryView({
       })
       .catch((err: unknown) => {
         if (active) {
-          setError(err instanceof ApiClientError ? err.message : 'Unable to load version history.');
+          setError(
+            err instanceof ClientGatewayError ? err.message : 'Unable to load version history.',
+          );
         }
       })
       .finally(() => {
@@ -79,7 +83,7 @@ export default function VersionHistoryView({
     return () => {
       active = false;
     };
-  }, [subjectId, user?.id]);
+  }, [workspaceGateway, subjectId, user?.id]);
 
   return (
     <div className="space-y-6">

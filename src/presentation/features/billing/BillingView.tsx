@@ -1,5 +1,6 @@
 import { CheckCircle2, CreditCard, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import type {
   EntitlementSnapshot,
   PaymentProviderKey,
@@ -8,8 +9,7 @@ import type {
   SubscriptionPlan,
   SubscriptionRecord,
 } from '../../../domain/billing/entities.ts';
-import { apiClient, ApiClientError } from '../../../infrastructure/http/api-client.ts';
-import { offlineDb } from '../../../infrastructure/offline/indexed-db.ts';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import {
   Button,
   EmptyState,
@@ -24,6 +24,7 @@ function formatNaira(kobo: number): string {
 }
 
 export default function BillingView() {
+  const { workspaceGateway, offlineStorage } = useBrowserServices();
   const { user, openAuthModal } = useAuth();
   const [plans, setPlans] = useState<readonly SubscriptionPlan[]>([]);
   const [subscription, setSubscription] = useState<SubscriptionRecord | null>(null);
@@ -39,31 +40,33 @@ export default function BillingView() {
     setLoading(true);
     try {
       if (!user) {
-        const publicPlans = await apiClient.listBillingPlans();
+        const publicPlans = await workspaceGateway.listBillingPlans();
         setPlans(publicPlans);
         return;
       }
-      const overview = await apiClient.getBillingOverview();
+      const overview = await workspaceGateway.getBillingOverview();
       setPlans(overview.plans);
       setSubscription(overview.subscription);
       setEntitlements(overview.entitlements);
       setTransactions(overview.transactions);
-      await offlineDb.saveEntitlementSnapshot(overview.entitlements);
+      await offlineStorage.saveEntitlementSnapshot(overview.entitlements);
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : 'Unable to load billing overview.');
+      setErrorMsg(
+        err instanceof ClientGatewayError ? err.message : 'Unable to load billing overview.',
+      );
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [offlineStorage, user, workspaceGateway]);
 
   useEffect(() => {
     let active = true;
     const req = user
-      ? apiClient.getBillingOverview().then(async (overview) => {
-          await offlineDb.saveEntitlementSnapshot(overview.entitlements);
+      ? workspaceGateway.getBillingOverview().then(async (overview) => {
+          await offlineStorage.saveEntitlementSnapshot(overview.entitlements);
           return { mode: 'auth' as const, overview };
         })
-      : apiClient.listBillingPlans().then((publicPlans) => ({
+      : workspaceGateway.listBillingPlans().then((publicPlans) => ({
           mode: 'public' as const,
           publicPlans,
         }));
@@ -85,7 +88,7 @@ export default function BillingView() {
       .catch((err) => {
         if (active) {
           setErrorMsg(
-            err instanceof ApiClientError ? err.message : 'Unable to load billing overview.',
+            err instanceof ClientGatewayError ? err.message : 'Unable to load billing overview.',
           );
         }
       });
@@ -93,7 +96,7 @@ export default function BillingView() {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [offlineStorage, user, workspaceGateway]);
 
   const handleCheckout = async (planCode: Exclude<PlanCode, 'free'>) => {
     if (!user) {
@@ -104,7 +107,7 @@ export default function BillingView() {
     setStatusMsg(null);
     setLoading(true);
     try {
-      const res = await apiClient.initializeCheckout({
+      const res = await workspaceGateway.initializeCheckout({
         planCode,
         provider,
         idempotencyKey: crypto.randomUUID(),
@@ -115,7 +118,9 @@ export default function BillingView() {
       );
       await loadBilling();
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : 'Checkout initialization failed.');
+      setErrorMsg(
+        err instanceof ClientGatewayError ? err.message : 'Checkout initialization failed.',
+      );
     } finally {
       setLoading(false);
     }
@@ -126,7 +131,7 @@ export default function BillingView() {
     setStatusMsg(null);
     setLoading(true);
     try {
-      const outcome = await apiClient.confirmSandboxWebhook({
+      const outcome = await workspaceGateway.confirmSandboxWebhook({
         provider: tx.provider,
         providerReference: tx.providerReference,
       });
@@ -136,7 +141,7 @@ export default function BillingView() {
       );
       await loadBilling();
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : 'Webhook verification failed.');
+      setErrorMsg(err instanceof ClientGatewayError ? err.message : 'Webhook verification failed.');
     } finally {
       setLoading(false);
     }
@@ -146,11 +151,13 @@ export default function BillingView() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      await apiClient.cancelSubscription();
+      await workspaceGateway.cancelSubscription();
       setStatusMsg('Subscription cancelled.');
       await loadBilling();
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : 'Unable to cancel subscription.');
+      setErrorMsg(
+        err instanceof ClientGatewayError ? err.message : 'Unable to cancel subscription.',
+      );
     } finally {
       setLoading(false);
     }

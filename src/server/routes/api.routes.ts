@@ -6,8 +6,7 @@ import { ValidationError } from '../../domain/errors/app-error.ts';
 import { ExtractionJobStatus } from '../../domain/extraction/state-machine.ts';
 import { MediaAssetStatus } from '../../domain/media/entities.ts';
 import { QuestionDifficulty, QuestionVersionStatus } from '../../domain/questions/entities.ts';
-import { pingDatabase } from '../../db/index.ts';
-import type { AppContainer } from '../../infrastructure/di/container.ts';
+import type { ServerRuntimeContainer } from '../../application/ports/runtime.port.ts';
 import {
   createAttachSessionMiddleware,
   createRateLimitMiddleware,
@@ -315,7 +314,7 @@ function extractRequestMeta(req: PlatformRequest) {
   return { ipAddress, userAgent, correlationId: req.correlationId };
 }
 
-export function createApiV1Router(container: AppContainer): Router {
+export function createApiV1Router(container: ServerRuntimeContainer): Router {
   const router = Router();
   const {
     authService,
@@ -330,23 +329,26 @@ export function createApiV1Router(container: AppContainer): Router {
     billingService,
     offlineSyncService,
     notificationService,
-    metricsRegistry,
+    metrics,
     errorMonitor,
     paymentProviders,
+    createRateLimiter,
   } = container;
 
   const authRateLimit = createRateLimitMiddleware({
     bucket: 'auth',
     maxRequests: 20,
     windowMs: 60_000,
+    createLimiter: createRateLimiter,
   });
   const apiRateLimit = createRateLimitMiddleware({
     bucket: 'api',
     maxRequests: 240,
     windowMs: 60_000,
+    createLimiter: createRateLimiter,
   });
 
-  router.use(createRequestMetricsMiddleware(metricsRegistry));
+  router.use(createRequestMetricsMiddleware(metrics));
   router.use(apiRateLimit);
   router.use(createAttachSessionMiddleware(authService));
 
@@ -366,18 +368,16 @@ export function createApiV1Router(container: AppContainer): Router {
   router.get(
     '/ready',
     asyncRoute(async (_req, res) => {
-      let dbReady: boolean;
-      try {
-        dbReady = await pingDatabase();
-      } catch {
-        dbReady = false;
-      }
-      const queue = await container.jobQueue.getHealth();
-      const ready = dbReady && queue.activeWorkers >= 1;
+      const [persistence, queue] = await Promise.all([
+        container.checkPersistenceHealth(),
+        container.jobQueue.getHealth(),
+      ]);
+      const ready = persistence.healthy && queue.activeWorkers >= 1;
       res.status(ready ? 200 : 503).json({
         status: ready ? 'ready' : 'degraded',
         checks: {
-          database: dbReady ? 'up' : 'down',
+          persistenceBackend: persistence.backend,
+          database: persistence.status,
           queueBackend: queue.backend,
           activeWorkers: queue.activeWorkers,
           deadLetterCount: queue.deadLetterCount,
@@ -1296,7 +1296,7 @@ export function createApiV1Router(container: AppContainer): Router {
     asyncRoute(async (req, res) => {
       if (req.query.format === 'prometheus') {
         res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
-        res.send(metricsRegistry.toPrometheusText());
+        res.send(metrics.toPrometheusText());
         return;
       }
 
@@ -1308,7 +1308,7 @@ export function createApiV1Router(container: AppContainer): Router {
         data: {
           storageBackend: container.storageBackend,
           queue,
-          metrics: metricsRegistry.getSnapshot(),
+          metrics: metrics.getSnapshot(),
           recentErrors: errorMonitor.listRecentErrors(15),
           totalCapturedErrors: errorMonitor.getTotalCapturedCount(),
           pendingOutboxCount: deliveryOverview.pendingOutboxCount,

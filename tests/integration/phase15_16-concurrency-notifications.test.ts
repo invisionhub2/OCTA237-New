@@ -1,23 +1,23 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
-import { AuthService } from '../auth.service.ts';
-import { BillingService } from '../billing.service.ts';
-import { CbtService } from '../cbt.service.ts';
-import { CurriculumService } from '../curriculum.service.ts';
-import { NotificationService } from '../notification.service.ts';
-import { LogLevel } from '../../ports/logger.port.ts';
+import { LogLevel } from '../../src/application/ports/logger.port.ts';
 import type {
   EmailDeliveryRequest,
   EmailDeliveryResult,
   NotificationProviderPort,
-} from '../../ports/notifications.port.ts';
-import { SubjectCategory } from '../../../domain/curriculum/entities.ts';
-import { AuthorizationError, ConflictError } from '../../../domain/errors/app-error.ts';
-import { PaymentProviderFactory } from '../../../infrastructure/adapters/payment-providers.adapter.ts';
-import { VersionedMemoryCache } from '../../../infrastructure/cache/versioned-memory-cache.ts';
-import { InMemoryEventBus } from '../../../infrastructure/events/in-memory-event-bus.ts';
-import { ConsoleLogger } from '../../../infrastructure/logging/console-logger.ts';
+} from '../../src/application/ports/notifications.port.ts';
+import { AuthService } from '../../src/application/services/auth.service.ts';
+import { BillingService } from '../../src/application/services/billing.service.ts';
+import { CbtService } from '../../src/application/services/cbt.service.ts';
+import { CurriculumService } from '../../src/application/services/curriculum.service.ts';
+import { NotificationService } from '../../src/application/services/notification.service.ts';
+import { SubjectCategory } from '../../src/domain/curriculum/entities.ts';
+import { AuthorizationError, ConflictError } from '../../src/domain/errors/app-error.ts';
+import { PaymentProviderFactory } from '../../src/infrastructure/adapters/payment-providers.adapter.ts';
+import { VersionedMemoryCache } from '../../src/infrastructure/cache/versioned-memory-cache.ts';
+import { InMemoryEventBus } from '../../src/infrastructure/events/in-memory-event-bus.ts';
+import { ConsoleLogger } from '../../src/infrastructure/logging/console-logger.ts';
 import {
   InMemoryAuditLogRepository,
   InMemoryCurriculumStore,
@@ -25,24 +25,24 @@ import {
   InMemorySubjectRepository,
   InMemorySyllabusRepository,
   InMemoryUserRepository,
-} from '../../../infrastructure/persistence/memory/in-memory.repositories.ts';
+} from '../../src/infrastructure/persistence/memory/in-memory.repositories.ts';
 import {
   InMemoryPhase68Store,
   InMemoryQuestionRepository,
-} from '../../../infrastructure/persistence/memory/phase6_8.memory-repositories.ts';
+} from '../../src/infrastructure/persistence/memory/phase6_8.memory-repositories.ts';
 import {
   InMemoryBillingRepository,
   InMemoryCbtRepository,
   InMemoryPhase914Store,
-} from '../../../infrastructure/persistence/memory/phase9_14.memory-repositories.ts';
-import { InMemoryNotificationRepository } from '../../../infrastructure/persistence/memory/phase15.memory-repositories.ts';
-import { InProcessJobQueueAdapter } from '../../../infrastructure/queue/in-process-job-queue.ts';
+} from '../../src/infrastructure/persistence/memory/phase9_14.memory-repositories.ts';
+import { InMemoryNotificationRepository } from '../../src/infrastructure/persistence/memory/phase15.memory-repositories.ts';
+import { InProcessJobQueueAdapter } from '../../src/infrastructure/queue/in-process-job-queue.ts';
 import {
   generateSessionToken,
   hashPassword,
   hashSessionToken,
   verifyPassword,
-} from '../../../infrastructure/security/password.ts';
+} from '../../src/infrastructure/security/password.ts';
 
 class ControllableEmailProvider implements NotificationProviderPort {
   public readonly providerKey = 'sandbox_log' as const;

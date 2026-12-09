@@ -58,5 +58,15 @@ describe('parseClientEnv', () => {
       () => parseClientEnv({ VITE_API_BASE_URL: 'not-a-valid-url' }),
       (error: unknown) => error instanceof ConfigurationError,
     );
+
+    assert.throws(
+      () => parseClientEnv({ VITE_API_BASE_URL: '//evil.example.com/api' }),
+      (error: unknown) => error instanceof ConfigurationError,
+    );
+
+    assert.throws(
+      () => parseClientEnv({ VITE_API_BASE_URL: '///evil.example.com' }),
+      (error: unknown) => error instanceof ConfigurationError,
+    );
   });
 });

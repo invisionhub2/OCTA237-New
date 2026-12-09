@@ -57,7 +57,7 @@ export function createDrizzleDb(): AppDatabase {
 
 export async function pingDatabase(): Promise<boolean> {
   if (!hasDatabaseUrl()) {
-    return true;
+    return false;
   }
   const pool = getDatabasePool();
   await pool.query('SELECT 1');

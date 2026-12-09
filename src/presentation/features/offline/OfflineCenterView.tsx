@@ -1,15 +1,14 @@
 import { Download, HardDrive, RefreshCw, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import type { EntitlementSnapshot } from '../../../domain/billing/entities.ts';
-import type { SubjectWithVersionSummary } from '../../../domain/curriculum/entities.ts';
-import { apiClient, ApiClientError } from '../../../infrastructure/http/api-client.ts';
 import {
-  offlineDb,
+  ClientGatewayError,
   type OfflineExamPack,
   type OutboxQueueEntry,
   type StorageHealthInfo,
-} from '../../../infrastructure/offline/indexed-db.ts';
-import { flushOfflineOutbox } from '../../../infrastructure/offline/outbox-sync.ts';
+} from '../../../application/ports/browser-workspace.port.ts';
+import type { EntitlementSnapshot } from '../../../domain/billing/entities.ts';
+import type { SubjectWithVersionSummary } from '../../../domain/curriculum/entities.ts';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { Button, EmptyState, InlineAlert, Select } from '../../design-system/primitives.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
@@ -24,6 +23,7 @@ function formatBytes(bytes: number | null): string {
 }
 
 export default function OfflineCenterView() {
+  const { workspaceGateway, offlineStorage, offlineSync } = useBrowserServices();
   const { user, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
@@ -41,26 +41,26 @@ export default function OfflineCenterView() {
 
   const refreshLocalState = useCallback(async () => {
     const [p, q, st] = await Promise.all([
-      offlineDb.listExamPacks(),
-      offlineDb.listOutbox(),
-      offlineDb.getStorageHealth(),
+      offlineStorage.listExamPacks(),
+      offlineStorage.listOutbox(),
+      offlineStorage.getStorageHealth(),
     ]);
     setPacks(p);
     setOutbox(q);
     setStorage(st);
     if (user) {
-      const cachedEnt = await offlineDb.getEntitlementSnapshot(user.id);
+      const cachedEnt = await offlineStorage.getEntitlementSnapshot(user.id);
       setEntitlement(cachedEnt);
     }
-  }, [user]);
+  }, [offlineStorage, user]);
 
   useEffect(() => {
     let active = true;
     void Promise.all([
-      offlineDb.listExamPacks(),
-      offlineDb.listOutbox(),
-      offlineDb.getStorageHealth(),
-      user ? offlineDb.getEntitlementSnapshot(user.id) : Promise.resolve(null),
+      offlineStorage.listExamPacks(),
+      offlineStorage.listOutbox(),
+      offlineStorage.getStorageHealth(),
+      user ? offlineStorage.getEntitlementSnapshot(user.id) : Promise.resolve(null),
     ]).then(([p, q, st, cachedEnt]) => {
       if (!active) {
         return;
@@ -72,7 +72,7 @@ export default function OfflineCenterView() {
         setEntitlement(cachedEnt);
       }
     });
-    void apiClient
+    void workspaceGateway
       .listSubjects({ limit: 50 })
       .then((page) => {
         if (!active) {
@@ -89,7 +89,7 @@ export default function OfflineCenterView() {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [offlineStorage, user, workspaceGateway]);
 
   const handleDownloadPack = async () => {
     if (!user) {
@@ -106,8 +106,8 @@ export default function OfflineCenterView() {
     try {
       const alreadyStoredForSubject = packs.some((p) => p.subjectId === subject.id);
       const countForQuota = alreadyStoredForSubject ? Math.max(0, packs.length - 1) : packs.length;
-      const exported = await apiClient.downloadOfflinePack(subject.id, countForQuota);
-      await offlineDb.saveExamPack({
+      const exported = await workspaceGateway.downloadOfflinePack(subject.id, countForQuota);
+      await offlineStorage.saveExamPack({
         subjectId: subject.id,
         subjectCode: subject.code,
         subjectName: subject.name,
@@ -122,7 +122,7 @@ export default function OfflineCenterView() {
       await refreshLocalState();
     } catch (err) {
       setErrorMsg(
-        err instanceof ApiClientError
+        err instanceof ClientGatewayError
           ? err.message
           : err instanceof Error
             ? err.message
@@ -134,7 +134,7 @@ export default function OfflineCenterView() {
   };
 
   const handleRemovePack = async (subjectId: string) => {
-    await offlineDb.removeExamPack(subjectId);
+    await offlineStorage.removeExamPack(subjectId);
     await refreshLocalState();
   };
 
@@ -143,20 +143,20 @@ export default function OfflineCenterView() {
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const summary = await flushOfflineOutbox();
+      const summary = await offlineSync.flushOutbox();
       setStatusMsg(
         `Sync complete: ${summary.syncedCount} accepted, ${summary.duplicateCount} deduplicated, ${summary.conflictCount} conflicts.`,
       );
       await refreshLocalState();
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : 'Sync batch failed.');
+      setErrorMsg(err instanceof ClientGatewayError ? err.message : 'Sync batch failed.');
     } finally {
       setBusy(false);
     }
   };
 
   const handleDiscardOutboxOp = async (operationId: string) => {
-    await offlineDb.removeOutboxOp(operationId);
+    await offlineStorage.removeOutboxOp(operationId);
     await refreshLocalState();
   };
 

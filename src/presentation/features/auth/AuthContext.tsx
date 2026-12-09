@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { Permission, Role } from '../../../domain/auth/rbac.ts';
-import { apiClient, setAuthToken } from '../../../infrastructure/http/api-client.ts';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 
 export interface AuthUser {
   readonly id: string;
@@ -28,6 +28,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { readonly children: ReactNode }) {
+  const { auth } = useBrowserServices();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [permissions, setPermissions] = useState<ReadonlySet<Permission>>(() => new Set());
   const [needsAdminBootstrap, setNeedsAdminBootstrap] = useState(false);
@@ -35,16 +36,16 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
 
   const refreshBootstrapStatus = useCallback(async () => {
     try {
-      const status = await apiClient.getBootstrapStatus();
+      const status = await auth.getBootstrapStatus();
       setNeedsAdminBootstrap(status.needsAdminBootstrap);
     } catch {
       // Leave default false if API is unavailable temporarily
     }
-  }, []);
+  }, [auth]);
 
   useEffect(() => {
     let active = true;
-    void apiClient
+    void auth
       .getBootstrapStatus()
       .then((status) => {
         if (active) {
@@ -57,11 +58,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [auth]);
 
   const applySession = useCallback(
-    (result: { token: string; user: AuthUser; permissions: readonly Permission[] }) => {
-      setAuthToken(result.token);
+    (result: { user: AuthUser; permissions: readonly Permission[] }) => {
       setUser(result.user);
       setPermissions(new Set(result.permissions));
       setIsAuthModalOpen(false);
@@ -71,38 +71,37 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string) => {
-      const result = await apiClient.login({ email, password });
+      const result = await auth.login(email, password);
       applySession(result);
     },
-    [applySession],
+    [auth, applySession],
   );
 
   const register = useCallback(
     async (fullName: string, email: string, password: string) => {
-      const result = await apiClient.register({ fullName, email, password });
+      const result = await auth.register(fullName, email, password);
       applySession(result);
     },
-    [applySession],
+    [auth, applySession],
   );
 
   const bootstrapAdmin = useCallback(
     async (fullName: string, email: string, password: string) => {
-      const result = await apiClient.bootstrapAdmin({ fullName, email, password });
+      const result = await auth.bootstrapAdmin(fullName, email, password);
       setNeedsAdminBootstrap(false);
       applySession(result);
     },
-    [applySession],
+    [auth, applySession],
   );
 
   const logout = useCallback(async () => {
     try {
-      await apiClient.logout();
+      await auth.logout();
     } finally {
-      setAuthToken(null);
       setUser(null);
       setPermissions(new Set());
     }
-  }, []);
+  }, [auth]);
 
   const can = useCallback((permission: Permission) => permissions.has(permission), [permissions]);
 

@@ -1,8 +1,13 @@
+import type {
+  RateLimitCheckResult,
+  RateLimiterPort,
+} from '../../application/ports/security.port.ts';
+
 /**
  * Sliding-window in-memory rate limiter keyed by client identifier (IP / route bucket).
  * Periodic pruning prevents unbounded memory growth.
  */
-export class SlidingWindowRateLimiter {
+export class SlidingWindowRateLimiter implements RateLimiterPort {
   private readonly hits = new Map<string, number[]>();
   private readonly maxRequests: number;
   private readonly windowMs: number;
@@ -13,11 +18,7 @@ export class SlidingWindowRateLimiter {
     this.windowMs = params.windowMs;
   }
 
-  public consume(key: string): {
-    readonly allowed: boolean;
-    readonly remaining: number;
-    readonly retryAfterSeconds: number;
-  } {
+  public consume(key: string): RateLimitCheckResult {
     const now = Date.now();
     const cutoff = now - this.windowMs;
 

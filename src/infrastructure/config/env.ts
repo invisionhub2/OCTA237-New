@@ -35,6 +35,13 @@ function readString(source: RawEnvSource, key: string): string | undefined {
 }
 
 function validateApiBaseUrl(value: string): string {
+  if (value.startsWith('//')) {
+    throw new ConfigurationError(
+      `Invalid VITE_API_BASE_URL '${value}'. Protocol-relative URLs are not permitted.`,
+      { key: 'VITE_API_BASE_URL' },
+    );
+  }
+
   if (value.startsWith('/')) {
     return value.endsWith('/') && value.length > 1 ? value.slice(0, -1) : value;
   }

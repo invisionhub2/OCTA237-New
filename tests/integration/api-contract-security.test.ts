@@ -3,13 +3,13 @@ import express from 'express';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
-import { createAppContainer, type AppContainer } from '../../infrastructure/di/container.ts';
+import { createAppContainer, type AppContainer } from '../../src/infrastructure/di/container.ts';
 import {
   correlationIdMiddleware,
   createErrorHandlerMiddleware,
   securityHeadersMiddleware,
-} from '../middleware/request.middleware.ts';
-import { createApiV1Router } from '../routes/api.routes.ts';
+} from '../../src/server/middleware/request.middleware.ts';
+import { createApiV1Router } from '../../src/server/routes/api.routes.ts';
 
 describe('Phase 16 — HTTP API Contract & Security Boundary Suite', () => {
   let server: http.Server;
@@ -18,8 +18,13 @@ describe('Phase 16 — HTTP API Contract & Security Boundary Suite', () => {
   let adminToken = '';
   let studentToken = '';
 
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevDbUrl = process.env.DATABASE_URL;
+  const prevRedisUrl = process.env.REDIS_URL;
+
   before(async () => {
-    // Run against deterministic clean in-memory container during contract suite unless explicitly disabled
+    // Run against deterministic clean in-memory container during test execution
+    process.env.NODE_ENV = 'test';
     process.env.DATABASE_URL = '';
     process.env.REDIS_URL = '';
     container = createAppContainer();
@@ -73,10 +78,13 @@ describe('Phase 16 — HTTP API Contract & Security Boundary Suite', () => {
   });
 
   after(async () => {
-    await container.jobQueue.close();
+    await container.close();
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });
+    process.env.NODE_ENV = prevNodeEnv;
+    process.env.DATABASE_URL = prevDbUrl;
+    process.env.REDIS_URL = prevRedisUrl;
   });
 
   it('serves /health and /ready probes with security and correlation headers', async () => {
@@ -95,10 +103,11 @@ describe('Phase 16 — HTTP API Contract & Security Boundary Suite', () => {
     assert.equal(readyRes.status, 200);
     const readyBody = (await readyRes.json()) as {
       status: string;
-      checks: { database: string; activeWorkers: number };
+      checks: { persistenceBackend: string; database: string; activeWorkers: number };
     };
     assert.equal(readyBody.status, 'ready');
-    assert.equal(readyBody.checks.database, 'up');
+    assert.equal(readyBody.checks.persistenceBackend, 'memory');
+    assert.equal(readyBody.checks.database, 'in_memory');
     assert.ok(readyBody.checks.activeWorkers >= 1);
   });
 

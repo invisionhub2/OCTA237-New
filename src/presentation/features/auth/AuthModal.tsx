@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ApiClientError } from '../../../infrastructure/http/api-client.ts';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import { Button, Field, InlineAlert, Input, Modal } from '../../design-system/primitives.tsx';
 import { useAuth } from './AuthContext.tsx';
 
@@ -46,7 +46,7 @@ export function AuthModal() {
       setEmail('');
       setPassword('');
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Authentication request failed.');
+      setError(err instanceof ClientGatewayError ? err.message : 'Authentication request failed.');
     } finally {
       setSubmitting(false);
     }

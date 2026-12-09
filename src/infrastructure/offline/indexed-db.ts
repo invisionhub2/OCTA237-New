@@ -1,44 +1,15 @@
+import type {
+  BrowserOfflineStorePort,
+  OfflineExamPack,
+  OutboxQueueEntry,
+  StorageHealthInfo,
+} from '../../application/ports/browser-workspace.port.ts';
 import type { EntitlementSnapshot } from '../../domain/billing/entities.ts';
-import type { ContentBlock } from '../../domain/questions/content-blocks.ts';
-import type { OptionKey, QuestionOption } from '../../domain/questions/entities.ts';
-import type { OfflineOutboxOperation } from '../../domain/sync/conflict.ts';
+
+export type { OfflineExamPack, OutboxQueueEntry, StorageHealthInfo };
 
 const DB_NAME = 'jamb_intel_offline_db';
 const DB_VERSION = 1;
-
-export interface OfflineExamPack {
-  readonly subjectId: string;
-  readonly subjectCode: string;
-  readonly subjectName: string;
-  readonly packVersion: string;
-  readonly exportedAt: string;
-  readonly entitlementExpiresAt: string;
-  readonly questions: readonly {
-    readonly questionId: string;
-    readonly questionVersionId: string;
-    readonly questionCode: string;
-    readonly topicId: string | null;
-    readonly difficulty: string;
-    readonly stemBlocks: readonly ContentBlock[];
-    readonly options: readonly QuestionOption[];
-    readonly correctOption: OptionKey;
-    readonly explanationBlocks: readonly ContentBlock[];
-  }[];
-}
-
-export interface OutboxQueueEntry {
-  readonly operation: OfflineOutboxOperation;
-  readonly status: 'PENDING' | 'CONFLICT' | 'FAILED';
-  readonly conflictReason?: string | null;
-  readonly serverRecord?: Readonly<Record<string, unknown>> | null;
-  readonly createdAt: string;
-}
-
-export interface StorageHealthInfo {
-  readonly supported: boolean;
-  readonly quotaBytes: number | null;
-  readonly usageBytes: number | null;
-}
 
 function openOfflineDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -92,7 +63,7 @@ function runTx<T>(
   );
 }
 
-export const offlineDb = {
+export const offlineDb: BrowserOfflineStorePort = {
   async saveExamPack(pack: OfflineExamPack): Promise<void> {
     await runTx('exam_packs', 'readwrite', (store) => store.put(pack));
   },

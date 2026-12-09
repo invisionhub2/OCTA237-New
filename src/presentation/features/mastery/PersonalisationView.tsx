@@ -1,9 +1,10 @@
 import { Target } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import type { SubjectWithVersionSummary } from '../../../domain/curriculum/entities.ts';
 import type { StudentMasteryOverview } from '../../../domain/mastery/entities.ts';
 import type { MasteryStrategyKey } from '../../../domain/mastery/strategies.ts';
-import { apiClient, ApiClientError } from '../../../infrastructure/http/api-client.ts';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import {
   Button,
   EmptyState,
@@ -14,6 +15,7 @@ import {
 import { useAuth } from '../auth/AuthContext.tsx';
 
 export default function PersonalisationView() {
+  const { workspaceGateway } = useBrowserServices();
   const { user, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [subjectId, setSubjectId] = useState<string>('');
@@ -23,7 +25,7 @@ export default function PersonalisationView() {
 
   useEffect(() => {
     let active = true;
-    void apiClient
+    void workspaceGateway
       .listSubjects({ limit: 50 })
       .then((page) => {
         if (!active) {
@@ -40,14 +42,14 @@ export default function PersonalisationView() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [workspaceGateway]);
 
   useEffect(() => {
     if (!user || !subjectId) {
       return;
     }
     let active = true;
-    void apiClient
+    void workspaceGateway
       .getStudentMastery(subjectId, strategy)
       .then((res) => {
         if (active) {
@@ -58,14 +60,14 @@ export default function PersonalisationView() {
       .catch((err) => {
         if (active) {
           setErrorMsg(
-            err instanceof ApiClientError ? err.message : 'Unable to load mastery overview.',
+            err instanceof ClientGatewayError ? err.message : 'Unable to load mastery overview.',
           );
         }
       });
     return () => {
       active = false;
     };
-  }, [user, subjectId, strategy]);
+  }, [user, subjectId, strategy, workspaceGateway]);
 
   if (!user) {
     return (

@@ -18,12 +18,13 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "forceConsistentCasingInFileNames": true,
+    "esModuleInterop": true,
     "paths": {
       "@/*": ["./*"]
     },
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src", "server.ts", "drizzle.config.ts", "vite.config.ts"],
+  "include": ["src", "scripts", "tests", "server.ts", "drizzle.config.ts", "vite.config.ts"],
   "exclude": ["dist", "node_modules"]
 }

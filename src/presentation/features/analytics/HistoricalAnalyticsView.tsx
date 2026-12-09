@@ -1,9 +1,10 @@
 import { BarChart3, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import type { AnalyticsDatasetDetail } from '../../../domain/analytics/entities.ts';
 import { Permission } from '../../../domain/auth/rbac.ts';
 import type { SubjectWithVersionSummary } from '../../../domain/curriculum/entities.ts';
-import { apiClient, ApiClientError } from '../../../infrastructure/http/api-client.ts';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import {
   Button,
   EmptyState,
@@ -14,6 +15,7 @@ import {
 import { useAuth } from '../auth/AuthContext.tsx';
 
 export default function HistoricalAnalyticsView() {
+  const { workspaceGateway } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [subjectId, setSubjectId] = useState<string>('');
@@ -23,7 +25,7 @@ export default function HistoricalAnalyticsView() {
 
   useEffect(() => {
     let active = true;
-    void apiClient
+    void workspaceGateway
       .listSubjects({ limit: 50 })
       .then((page) => {
         if (!active) {
@@ -40,14 +42,14 @@ export default function HistoricalAnalyticsView() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [workspaceGateway]);
 
   useEffect(() => {
     if (!user || !subjectId) {
       return;
     }
     let active = true;
-    void apiClient
+    void workspaceGateway
       .getSubjectAnalytics(subjectId)
       .then((res) => {
         if (active) {
@@ -58,14 +60,14 @@ export default function HistoricalAnalyticsView() {
       .catch((err) => {
         if (active) {
           setErrorMsg(
-            err instanceof ApiClientError ? err.message : 'Failed to load analytical dataset.',
+            err instanceof ClientGatewayError ? err.message : 'Failed to load analytical dataset.',
           );
         }
       });
     return () => {
       active = false;
     };
-  }, [user, subjectId]);
+  }, [user, subjectId, workspaceGateway]);
 
   const handleRecompute = async () => {
     if (!subjectId) {
@@ -74,10 +76,10 @@ export default function HistoricalAnalyticsView() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const recomputed = await apiClient.recomputeSubjectAnalytics(subjectId);
+      const recomputed = await workspaceGateway.recomputeSubjectAnalytics(subjectId);
       setDetail(recomputed);
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : 'Recomputation failed.');
+      setErrorMsg(err instanceof ClientGatewayError ? err.message : 'Recomputation failed.');
     } finally {
       setLoading(false);
     }

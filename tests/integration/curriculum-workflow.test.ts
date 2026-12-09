@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
-import { Role } from '../../../domain/auth/rbac.ts';
-import { SubjectCategory, SyllabusVersionStatus } from '../../../domain/curriculum/entities.ts';
-import { AuthorizationError, ConflictError } from '../../../domain/errors/app-error.ts';
-import { VersionedMemoryCache } from '../../../infrastructure/cache/versioned-memory-cache.ts';
-import { InMemoryEventBus } from '../../../infrastructure/events/in-memory-event-bus.ts';
-import { ConsoleLogger } from '../../../infrastructure/logging/console-logger.ts';
+import { LogLevel } from '../../src/application/ports/logger.port.ts';
+import { AuthService } from '../../src/application/services/auth.service.ts';
+import { CurriculumService } from '../../src/application/services/curriculum.service.ts';
+import { Role } from '../../src/domain/auth/rbac.ts';
+import { SubjectCategory, SyllabusVersionStatus } from '../../src/domain/curriculum/entities.ts';
+import { AuthorizationError, ConflictError } from '../../src/domain/errors/app-error.ts';
+import { VersionedMemoryCache } from '../../src/infrastructure/cache/versioned-memory-cache.ts';
+import { InMemoryEventBus } from '../../src/infrastructure/events/in-memory-event-bus.ts';
+import { ConsoleLogger } from '../../src/infrastructure/logging/console-logger.ts';
 import {
   InMemoryAuditLogRepository,
   InMemoryCurriculumStore,
@@ -14,16 +17,13 @@ import {
   InMemorySubjectRepository,
   InMemorySyllabusRepository,
   InMemoryUserRepository,
-} from '../../../infrastructure/persistence/memory/in-memory.repositories.ts';
+} from '../../src/infrastructure/persistence/memory/in-memory.repositories.ts';
 import {
   generateSessionToken,
   hashPassword,
   hashSessionToken,
   verifyPassword,
-} from '../../../infrastructure/security/password.ts';
-import { LogLevel } from '../../ports/logger.port.ts';
-import { AuthService } from '../auth.service.ts';
-import { CurriculumService } from '../curriculum.service.ts';
+} from '../../src/infrastructure/security/password.ts';
 
 function buildServices() {
   const logger = new ConsoleLogger(LogLevel.ERROR);

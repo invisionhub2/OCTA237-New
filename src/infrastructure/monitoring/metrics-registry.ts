@@ -1,22 +1,10 @@
-export interface RouteMetricSummary {
-  readonly count: number;
-  readonly errors5xx: number;
-  readonly avgDurationMs: number;
-}
+import type {
+  MetricsPort,
+  MetricsSnapshot,
+  RouteMetricSummary,
+} from '../../application/ports/notifications.port.ts';
 
-export interface MetricsSnapshot {
-  readonly startedAt: string;
-  readonly uptimeSeconds: number;
-  readonly totalRequests: number;
-  readonly totalErrors4xx: number;
-  readonly totalErrors5xx: number;
-  readonly p50LatencyMs: number;
-  readonly p95LatencyMs: number;
-  readonly domainEventsPublished: number;
-  readonly notificationsSent: number;
-  readonly notificationsFailed: number;
-  readonly routeBreakdown: Readonly<Record<string, RouteMetricSummary>>;
-}
+export type { MetricsSnapshot, RouteMetricSummary };
 
 const MAX_LATENCY_SAMPLES = 512;
 
@@ -32,7 +20,7 @@ function percentile(sorted: readonly number[], p: number): number {
  * Bounded O(1)-append circular-buffer telemetry registry for HTTP requests,
  * domain events, and notification deliveries.
  */
-export class MetricsRegistry {
+export class MetricsRegistry implements MetricsPort {
   private readonly startedAtMs = Date.now();
   private totalRequests = 0;
   private totalErrors4xx = 0;

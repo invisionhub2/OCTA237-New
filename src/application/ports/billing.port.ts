@@ -41,6 +41,12 @@ export interface PaymentProviderAdapter {
   parseWebhookPayload(rawBody: string): ParsedWebhookEvent;
 }
 
+export interface PaymentProviderRegistry {
+  getProvider(key: PaymentProviderKey): PaymentProviderAdapter;
+  getPaystackSandboxSignature(rawBody: string): string;
+  getFlutterwaveSandboxVerifHash(): string;
+}
+
 export interface BillingRepository {
   listPlans(): Promise<readonly SubscriptionPlan[]>;
   findPlanByCode(code: PlanCode): Promise<SubscriptionPlan | null>;

@@ -7,7 +7,7 @@ import {
   SyllabusVersionStatus,
   type SubjectWithVersionSummary,
 } from '../../../domain/curriculum/entities.ts';
-import { ApiClientError, apiClient } from '../../../infrastructure/http/api-client.ts';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import {
   Button,
   EmptyState,
@@ -19,6 +19,7 @@ import {
   SkeletonRows,
   Textarea,
 } from '../../design-system/primitives.tsx';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
 interface SubjectsViewProps {
@@ -45,6 +46,7 @@ export default function SubjectsView({
   onOpenCreate,
   onCloseCreate,
 }: SubjectsViewProps) {
+  const { workspaceGateway } = useBrowserServices();
   const { can, user } = useAuth();
   const canWrite = can(Permission.SUBJECT_WRITE);
   const canArchive = can(Permission.SUBJECT_ARCHIVE);
@@ -94,14 +96,14 @@ export default function SubjectsView({
       setError(null);
       try {
         const [page, overview] = await Promise.all([
-          apiClient.listSubjects({
+          workspaceGateway.listSubjects({
             cursor,
             limit: 20,
             category: category === 'all' ? undefined : category,
             search: search.trim() || undefined,
             includeInactive: canWrite && includeInactive,
           }),
-          cursor ? Promise.resolve(null) : apiClient.getOverview(),
+          cursor ? Promise.resolve(null) : workspaceGateway.getOverview(),
         ]);
 
         setSubjects((prev) => (cursor ? [...prev, ...page.items] : page.items));
@@ -111,13 +113,13 @@ export default function SubjectsView({
           setVersionCounts(overview.versionCounts);
         }
       } catch (err) {
-        setError(err instanceof ApiClientError ? err.message : 'Unable to load subjects.');
+        setError(err instanceof ClientGatewayError ? err.message : 'Unable to load subjects.');
       } finally {
         setLoading(false);
         setLoadingMore(false);
       }
     },
-    [category, search, includeInactive, canWrite],
+    [workspaceGateway, category, search, includeInactive, canWrite],
   );
 
   useEffect(() => {
@@ -132,7 +134,7 @@ export default function SubjectsView({
     setFormError(null);
     setSaving(true);
     try {
-      await apiClient.createSubject({
+      await workspaceGateway.createSubject({
         code: code.trim().toUpperCase(),
         name: name.trim(),
         category: newCategory,
@@ -144,7 +146,7 @@ export default function SubjectsView({
       setDescription('');
       await loadSubjects();
     } catch (err) {
-      setFormError(err instanceof ApiClientError ? err.message : 'Failed to create subject.');
+      setFormError(err instanceof ClientGatewayError ? err.message : 'Failed to create subject.');
     } finally {
       setSaving(false);
     }
@@ -153,13 +155,15 @@ export default function SubjectsView({
   const handleToggleActive = async (subject: SubjectWithVersionSummary) => {
     setError(null);
     try {
-      await apiClient.updateSubject(subject.id, {
+      await workspaceGateway.updateSubject(subject.id, {
         isActive: !subject.isActive,
         expectedLockVersion: subject.lockVersion,
       });
       await loadSubjects();
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to update subject status.');
+      setError(
+        err instanceof ClientGatewayError ? err.message : 'Failed to update subject status.',
+      );
     }
   };
 

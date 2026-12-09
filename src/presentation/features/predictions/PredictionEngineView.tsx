@@ -1,10 +1,11 @@
 import { Play, TrendingUp } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import { Permission } from '../../../domain/auth/rbac.ts';
 import type { SubjectWithVersionSummary } from '../../../domain/curriculum/entities.ts';
 import type { PredictionRun, PredictionRunDetail } from '../../../domain/predictions/entities.ts';
 import type { PredictionStrategyKey } from '../../../domain/predictions/strategies.ts';
-import { apiClient, ApiClientError } from '../../../infrastructure/http/api-client.ts';
+import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import {
   Button,
   EmptyState,
@@ -21,6 +22,7 @@ const STRATEGY_LABELS: Readonly<Record<PredictionStrategyKey, string>> = {
 };
 
 export default function PredictionEngineView() {
+  const { workspaceGateway } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [subjectId, setSubjectId] = useState<string>('');
@@ -34,7 +36,7 @@ export default function PredictionEngineView() {
 
   useEffect(() => {
     let active = true;
-    void apiClient
+    void workspaceGateway
       .listSubjects({ limit: 50 })
       .then((page) => {
         if (!active) {
@@ -51,14 +53,14 @@ export default function PredictionEngineView() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [workspaceGateway]);
 
   useEffect(() => {
     if (!user || !subjectId) {
       return;
     }
     let active = true;
-    void apiClient
+    void workspaceGateway
       .getSubjectPredictions(subjectId)
       .then((res) => {
         if (active) {
@@ -70,14 +72,14 @@ export default function PredictionEngineView() {
       .catch((err) => {
         if (active) {
           setErrorMsg(
-            err instanceof ApiClientError ? err.message : 'Unable to load topic predictions.',
+            err instanceof ClientGatewayError ? err.message : 'Unable to load topic predictions.',
           );
         }
       });
     return () => {
       active = false;
     };
-  }, [user, subjectId]);
+  }, [user, subjectId, workspaceGateway]);
 
   const handleRunModel = async () => {
     if (!subjectId) {
@@ -86,18 +88,18 @@ export default function PredictionEngineView() {
     setRunning(true);
     setErrorMsg(null);
     try {
-      const result = await apiClient.runPredictionModel({
+      const result = await workspaceGateway.runPredictionModel({
         subjectId,
         strategyKey,
         targetExamYear: 2026,
         randomSeed: 42,
       });
       setLatest(result);
-      const refreshed = await apiClient.getSubjectPredictions(subjectId);
+      const refreshed = await workspaceGateway.getSubjectPredictions(subjectId);
       setHistory(refreshed.history);
     } catch (err) {
       setErrorMsg(
-        err instanceof ApiClientError ? err.message : 'Failed to execute prediction run.',
+        err instanceof ClientGatewayError ? err.message : 'Failed to execute prediction run.',
       );
     } finally {
       setRunning(false);

@@ -1,7 +1,51 @@
 import crypto from 'node:crypto';
+import type {
+  AnalyticsRepository,
+  AnalyticsPipelinePort,
+} from '../../application/ports/analytics.port.ts';
+import type {
+  AuditLogRepository,
+  SessionRepository,
+  UserRepository,
+} from '../../application/ports/auth.repository.port.ts';
+import type {
+  BillingRepository,
+  PaymentProviderRegistry,
+} from '../../application/ports/billing.port.ts';
+import type { CachePort } from '../../application/ports/cache.port.ts';
+import type { CbtRepository } from '../../application/ports/cbt.port.ts';
+import type {
+  SubjectRepository,
+  SyllabusRepository,
+} from '../../application/ports/curriculum.repository.port.ts';
+import type { EventBus } from '../../application/ports/event-bus.port.ts';
+import type {
+  AiClassifierPort,
+  ExtractionRepository,
+  OcrProviderPort,
+} from '../../application/ports/extraction.ports.ts';
 import type { JobQueuePort } from '../../application/ports/job-queue.port.ts';
-import { LogLevel, type Logger } from '../../application/ports/logger.port.ts';
-import type { SecurityCryptoPort } from '../../application/ports/security.port.ts';
+import type { Logger } from '../../application/ports/logger.port.ts';
+import type { MasteryRepository } from '../../application/ports/mastery.port.ts';
+import type { CloudinaryMediaPort, MediaRepository } from '../../application/ports/media.port.ts';
+import type {
+  ErrorMonitorPort,
+  MetricsPort,
+  NotificationProviderPort,
+  NotificationRepository,
+} from '../../application/ports/notifications.port.ts';
+import type { PredictionRepository } from '../../application/ports/prediction.port.ts';
+import type { QuestionRepository } from '../../application/ports/questions.repository.port.ts';
+import type {
+  PersistenceBackend,
+  PersistenceHealthStatus,
+  ServerRuntimeContainer,
+} from '../../application/ports/runtime.port.ts';
+import type {
+  RateLimiterFactory,
+  SecurityCryptoPort,
+} from '../../application/ports/security.port.ts';
+import type { OfflineSyncRepository } from '../../application/ports/sync.port.ts';
 import { AnalyticsService } from '../../application/services/analytics.service.ts';
 import { AuthService } from '../../application/services/auth.service.ts';
 import { BillingService } from '../../application/services/billing.service.ts';
@@ -14,7 +58,7 @@ import { NotificationService } from '../../application/services/notification.ser
 import { PredictionService } from '../../application/services/prediction.service.ts';
 import { QuestionService } from '../../application/services/question.service.ts';
 import { OfflineSyncService } from '../../application/services/sync.service.ts';
-import { createDrizzleDb, hasDatabaseUrl } from '../../db/index.ts';
+import { closeDatabasePool, createDrizzleDb, pingDatabase } from '../../db/index.ts';
 import { Role } from '../../domain/auth/rbac.ts';
 import { CloudinaryMediaAdapter } from '../adapters/cloudinary-media.adapter.ts';
 import { ResendEmailAdapter } from '../adapters/email-provider.adapter.ts';
@@ -23,6 +67,7 @@ import { LayoutOcrAdapter } from '../adapters/layout-ocr.adapter.ts';
 import { PaymentProviderFactory } from '../adapters/payment-providers.adapter.ts';
 import { PythonAnalyticsHttpAdapter } from '../adapters/python-analytics.adapter.ts';
 import { VersionedMemoryCache } from '../cache/versioned-memory-cache.ts';
+import { parseServerConfig } from '../config/server-env.ts';
 import { InMemoryEventBus } from '../events/in-memory-event-bus.ts';
 import { ConsoleLogger } from '../logging/console-logger.ts';
 import { StructuredErrorMonitor } from '../monitoring/error-monitor.ts';
@@ -82,12 +127,38 @@ import {
   hashSessionToken,
   verifyPassword,
 } from '../security/password.ts';
+import { SlidingWindowRateLimiter } from '../security/rate-limiter.ts';
 
-export interface AppContainer {
-  readonly logger: Logger;
-  readonly eventBus: InMemoryEventBus;
-  readonly cache: VersionedMemoryCache;
-  readonly jobQueue: JobQueuePort;
+export type AppContainer = ServerRuntimeContainer;
+
+interface RepositorySet {
+  readonly users: UserRepository;
+  readonly sessions: SessionRepository;
+  readonly auditLogs: AuditLogRepository;
+  readonly subjects: SubjectRepository;
+  readonly syllabuses: SyllabusRepository;
+  readonly questions: QuestionRepository;
+  readonly extractionRepo: ExtractionRepository;
+  readonly mediaRepo: MediaRepository;
+  readonly cbtRepo: CbtRepository;
+  readonly analyticsRepo: AnalyticsRepository;
+  readonly predictionRepo: PredictionRepository;
+  readonly masteryRepo: MasteryRepository;
+  readonly billingRepo: BillingRepository;
+  readonly syncRepo: OfflineSyncRepository;
+  readonly notificationRepo: NotificationRepository;
+}
+
+interface ExternalProviderSet {
+  readonly ocrProvider: OcrProviderPort;
+  readonly aiClassifier: AiClassifierPort;
+  readonly cloudinary: CloudinaryMediaPort;
+  readonly analyticsPipeline: AnalyticsPipelinePort;
+  readonly paymentProviders: PaymentProviderRegistry;
+  readonly emailProvider: NotificationProviderPort;
+}
+
+interface ApplicationServiceSet {
   readonly authService: AuthService;
   readonly curriculumService: CurriculumService;
   readonly questionService: QuestionService;
@@ -100,11 +171,6 @@ export interface AppContainer {
   readonly billingService: BillingService;
   readonly offlineSyncService: OfflineSyncService;
   readonly notificationService: NotificationService;
-  readonly metricsRegistry: MetricsRegistry;
-  readonly errorMonitor: StructuredErrorMonitor;
-  readonly paymentProviders: PaymentProviderFactory;
-  readonly storageBackend: 'postgres' | 'memory';
-  readonly queueBackend: 'bullmq' | 'in-process';
 }
 
 const nodeCryptoAdapter: SecurityCryptoPort = {
@@ -115,87 +181,63 @@ const nodeCryptoAdapter: SecurityCryptoPort = {
   generateId: () => crypto.randomUUID(),
 };
 
-/**
- * Dependency Injection composition root.
- * Selects Drizzle ORM (Supabase PostgreSQL) whenever DATABASE_URL is configured,
- * BullMQ + Redis whenever REDIS_URL is configured, and clean in-process ports otherwise.
- */
-export function createAppContainer(): AppContainer {
-  const minLevel = process.env.NODE_ENV === 'production' ? LogLevel.INFO : LogLevel.DEBUG;
-  const logger = new ConsoleLogger(minLevel, { service: 'jamb-platform-api' });
-  const metricsRegistry = new MetricsRegistry();
-  const errorMonitor = new StructuredErrorMonitor(logger);
-  const eventBus = new InMemoryEventBus(logger, () => metricsRegistry.recordDomainEvent());
-  const cache = new VersionedMemoryCache(500);
+function buildRepositories(storageBackend: PersistenceBackend): RepositorySet {
+  if (storageBackend === 'postgres') {
+    const db = createDrizzleDb();
+    return {
+      users: new DrizzleUserRepository(db),
+      sessions: new DrizzleSessionRepository(db),
+      auditLogs: new DrizzleAuditLogRepository(db),
+      subjects: new DrizzleSubjectRepository(db),
+      syllabuses: new DrizzleSyllabusRepository(db),
+      questions: new DrizzleQuestionRepository(db),
+      extractionRepo: new DrizzleExtractionRepository(db),
+      mediaRepo: new DrizzleMediaRepository(db),
+      cbtRepo: new DrizzleCbtRepository(db),
+      analyticsRepo: new DrizzleAnalyticsRepository(db),
+      predictionRepo: new DrizzlePredictionRepository(db),
+      masteryRepo: new DrizzleMasteryRepository(db),
+      billingRepo: new DrizzleBillingRepository(db),
+      syncRepo: new DrizzleOfflineSyncRepository(db),
+      notificationRepo: new DrizzleNotificationRepository(db),
+    };
+  }
 
-  const usePostgres = hasDatabaseUrl();
-  const redisUrl = process.env.REDIS_URL?.trim();
-  const jobQueue: JobQueuePort = redisUrl
-    ? new BullMqJobQueueAdapter(redisUrl, logger)
-    : new InProcessJobQueueAdapter(logger);
+  const curriculumStore = new InMemoryCurriculumStore(true);
+  const phase68Store = new InMemoryPhase68Store(curriculumStore, true);
+  const phase914Store = new InMemoryPhase914Store(curriculumStore, phase68Store, true);
 
-  const users = usePostgres
-    ? new DrizzleUserRepository(createDrizzleDb())
-    : new InMemoryUserRepository();
-  const sessions = usePostgres
-    ? new DrizzleSessionRepository(createDrizzleDb())
-    : new InMemorySessionRepository();
-  const auditLogs = usePostgres
-    ? new DrizzleAuditLogRepository(createDrizzleDb())
-    : new InMemoryAuditLogRepository();
+  return {
+    users: new InMemoryUserRepository(),
+    sessions: new InMemorySessionRepository(),
+    auditLogs: new InMemoryAuditLogRepository(),
+    subjects: new InMemorySubjectRepository(curriculumStore),
+    syllabuses: new InMemorySyllabusRepository(curriculumStore),
+    questions: new InMemoryQuestionRepository(phase68Store),
+    extractionRepo: new InMemoryExtractionRepository(phase68Store),
+    mediaRepo: new InMemoryMediaRepository(phase68Store),
+    cbtRepo: new InMemoryCbtRepository(phase914Store),
+    analyticsRepo: new InMemoryAnalyticsRepository(phase914Store),
+    predictionRepo: new InMemoryPredictionRepository(phase914Store),
+    masteryRepo: new InMemoryMasteryRepository(phase914Store),
+    billingRepo: new InMemoryBillingRepository(phase914Store),
+    syncRepo: new InMemoryOfflineSyncRepository(phase914Store),
+    notificationRepo: new InMemoryNotificationRepository(),
+  };
+}
 
-  const memoryStore = usePostgres ? null : new InMemoryCurriculumStore(true);
-  const subjects = usePostgres
-    ? new DrizzleSubjectRepository(createDrizzleDb())
-    : new InMemorySubjectRepository(memoryStore!);
-  const syllabuses = usePostgres
-    ? new DrizzleSyllabusRepository(createDrizzleDb())
-    : new InMemorySyllabusRepository(memoryStore!);
+function buildExternalProviders(logger: Logger): ExternalProviderSet {
+  return {
+    ocrProvider: new LayoutOcrAdapter(),
+    aiClassifier: new GeminiClassifierAdapter(),
+    cloudinary: new CloudinaryMediaAdapter(),
+    analyticsPipeline: new PythonAnalyticsHttpAdapter(logger),
+    paymentProviders: new PaymentProviderFactory(logger),
+    emailProvider: new ResendEmailAdapter(logger),
+  };
+}
 
-  const phase68Store = usePostgres ? null : new InMemoryPhase68Store(memoryStore!, true);
-  const questions = usePostgres
-    ? new DrizzleQuestionRepository(createDrizzleDb())
-    : new InMemoryQuestionRepository(phase68Store!);
-  const extractionRepo = usePostgres
-    ? new DrizzleExtractionRepository(createDrizzleDb())
-    : new InMemoryExtractionRepository(phase68Store!);
-  const mediaRepo = usePostgres
-    ? new DrizzleMediaRepository(createDrizzleDb())
-    : new InMemoryMediaRepository(phase68Store!);
-
-  const phase914Store = usePostgres
-    ? null
-    : new InMemoryPhase914Store(memoryStore!, phase68Store!, true);
-  const cbtRepo = usePostgres
-    ? new DrizzleCbtRepository(createDrizzleDb())
-    : new InMemoryCbtRepository(phase914Store!);
-  const analyticsRepo = usePostgres
-    ? new DrizzleAnalyticsRepository(createDrizzleDb())
-    : new InMemoryAnalyticsRepository(phase914Store!);
-  const predictionRepo = usePostgres
-    ? new DrizzlePredictionRepository(createDrizzleDb())
-    : new InMemoryPredictionRepository(phase914Store!);
-  const masteryRepo = usePostgres
-    ? new DrizzleMasteryRepository(createDrizzleDb())
-    : new InMemoryMasteryRepository(phase914Store!);
-  const billingRepo = usePostgres
-    ? new DrizzleBillingRepository(createDrizzleDb())
-    : new InMemoryBillingRepository(phase914Store!);
-  const syncRepo = usePostgres
-    ? new DrizzleOfflineSyncRepository(createDrizzleDb())
-    : new InMemoryOfflineSyncRepository(phase914Store!);
-  const notificationRepo = usePostgres
-    ? new DrizzleNotificationRepository(createDrizzleDb())
-    : new InMemoryNotificationRepository();
-
-  const ocrProvider = new LayoutOcrAdapter();
-  const aiClassifier = new GeminiClassifierAdapter();
-  const cloudinary = new CloudinaryMediaAdapter();
-  const analyticsPipeline = new PythonAnalyticsHttpAdapter(logger);
-  const paymentProviders = new PaymentProviderFactory(logger);
-  const emailProvider = new ResendEmailAdapter(logger);
-
-  // Wire event-driven subscribers
+function registerDomainEventSubscribers(eventBus: EventBus, logger: Logger): void {
   eventBus.subscribe('curriculum.syllabus_version_published', (event) => {
     logger.info('Published syllabus version event dispatched', {
       subjectCode: event.payload.subjectCode,
@@ -255,125 +297,146 @@ export function createAppContainer(): AppContainer {
       provider: event.payload.provider,
     });
   });
+}
 
-  // Optional environment-driven initial admin bootstrap
+function maybeBootstrapMemoryAdmin(
+  users: UserRepository,
+  storageBackend: PersistenceBackend,
+): void {
+  if (storageBackend !== 'memory') {
+    return;
+  }
   const envAdminEmail = process.env.ADMIN_BOOTSTRAP_EMAIL?.trim().toLowerCase();
   const envAdminPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
-  if (envAdminEmail && envAdminPassword && envAdminPassword.length >= 8 && !usePostgres) {
-    void (async () => {
-      const existing = await users.findByEmail(envAdminEmail);
-      if (existing === null) {
-        const hash = await hashPassword(envAdminPassword);
-        await users.create({
-          email: envAdminEmail,
-          fullName: 'Platform Administrator',
-          passwordHash: hash,
-          role: Role.SUPER_ADMIN,
-        });
-      }
-    })();
+  if (!envAdminEmail || !envAdminPassword || envAdminPassword.length < 8) {
+    return;
   }
 
+  void (async () => {
+    const existing = await users.findByEmail(envAdminEmail);
+    if (existing === null) {
+      const hash = await hashPassword(envAdminPassword);
+      await users.create({
+        email: envAdminEmail,
+        fullName: 'Platform Administrator',
+        passwordHash: hash,
+        role: Role.SUPER_ADMIN,
+      });
+    }
+  })();
+}
+
+function buildApplicationServices(params: {
+  readonly repos: RepositorySet;
+  readonly providers: ExternalProviderSet;
+  readonly cache: CachePort;
+  readonly eventBus: EventBus;
+  readonly jobQueue: JobQueuePort;
+  readonly logger: Logger;
+  readonly metrics: MetricsPort;
+}): ApplicationServiceSet {
+  const { repos, providers, cache, eventBus, jobQueue, logger, metrics } = params;
+
   const authService = new AuthService({
-    users,
-    sessions,
-    auditLogs,
+    users: repos.users,
+    sessions: repos.sessions,
+    auditLogs: repos.auditLogs,
     crypto: nodeCryptoAdapter,
     eventBus,
   });
 
   const curriculumService = new CurriculumService({
-    subjects,
-    syllabuses,
-    auditLogs,
+    subjects: repos.subjects,
+    syllabuses: repos.syllabuses,
+    auditLogs: repos.auditLogs,
     cache,
     eventBus,
     crypto: nodeCryptoAdapter,
   });
 
   const questionService = new QuestionService({
-    questions,
-    subjects,
-    syllabuses,
-    media: mediaRepo,
-    auditLogs,
+    questions: repos.questions,
+    subjects: repos.subjects,
+    syllabuses: repos.syllabuses,
+    media: repos.mediaRepo,
+    auditLogs: repos.auditLogs,
     eventBus,
     crypto: nodeCryptoAdapter,
   });
 
   const extractionService = new ExtractionService({
-    extractionRepo,
-    subjects,
-    syllabuses,
-    questions,
-    ocrProvider,
-    aiClassifier,
+    extractionRepo: repos.extractionRepo,
+    subjects: repos.subjects,
+    syllabuses: repos.syllabuses,
+    questions: repos.questions,
+    ocrProvider: providers.ocrProvider,
+    aiClassifier: providers.aiClassifier,
     jobQueue,
-    auditLogs,
+    auditLogs: repos.auditLogs,
     eventBus,
     crypto: nodeCryptoAdapter,
     logger,
   });
 
   const mediaService = new MediaService({
-    mediaRepo,
-    cloudinary,
+    mediaRepo: repos.mediaRepo,
+    cloudinary: providers.cloudinary,
     jobQueue,
-    auditLogs,
+    auditLogs: repos.auditLogs,
     eventBus,
     crypto: nodeCryptoAdapter,
     logger,
   });
 
   const billingService = new BillingService({
-    billingRepo,
-    providers: paymentProviders,
-    auditLogs,
+    billingRepo: repos.billingRepo,
+    providers: providers.paymentProviders,
+    auditLogs: repos.auditLogs,
     eventBus,
     crypto: nodeCryptoAdapter,
   });
 
   const cbtService = new CbtService({
-    cbtRepo,
-    questionRepo: questions,
+    cbtRepo: repos.cbtRepo,
+    questionRepo: repos.questions,
     billingService,
     eventBus,
     crypto: nodeCryptoAdapter,
   });
 
   const analyticsService = new AnalyticsService({
-    analyticsRepo,
-    pipeline: analyticsPipeline,
-    subjectRepo: subjects,
-    syllabusRepo: syllabuses,
+    analyticsRepo: repos.analyticsRepo,
+    pipeline: providers.analyticsPipeline,
+    subjectRepo: repos.subjects,
+    syllabusRepo: repos.syllabuses,
     cache,
     eventBus,
     crypto: nodeCryptoAdapter,
   });
 
   const predictionService = new PredictionService({
-    predictionRepo,
+    predictionRepo: repos.predictionRepo,
     analyticsService,
     billingService,
-    subjectRepo: subjects,
-    syllabusRepo: syllabuses,
+    subjectRepo: repos.subjects,
+    syllabusRepo: repos.syllabuses,
     eventBus,
     crypto: nodeCryptoAdapter,
   });
 
   const masteryService = new MasteryService({
-    masteryRepo,
-    predictionRepo,
-    subjectRepo: subjects,
-    syllabusRepo: syllabuses,
+    masteryRepo: repos.masteryRepo,
+    predictionRepo: repos.predictionRepo,
+    subjectRepo: repos.subjects,
+    syllabusRepo: repos.syllabuses,
     cache,
     eventBus,
     crypto: nodeCryptoAdapter,
   });
 
   const offlineSyncService = new OfflineSyncService({
-    syncRepo,
-    cbtRepo,
+    syncRepo: repos.syncRepo,
+    cbtRepo: repos.cbtRepo,
     cbtService,
     billingService,
     eventBus,
@@ -381,27 +444,17 @@ export function createAppContainer(): AppContainer {
   });
 
   const notificationService = new NotificationService({
-    notificationRepo,
-    provider: emailProvider,
-    users,
-    auditLogs,
+    notificationRepo: repos.notificationRepo,
+    provider: providers.emailProvider,
+    users: repos.users,
+    auditLogs: repos.auditLogs,
     jobQueue,
     eventBus,
     logger,
-    onDeliveryOutcome: (ok) => metricsRegistry.recordNotificationOutcome(ok),
+    onDeliveryOutcome: (ok) => metrics.recordNotificationOutcome(ok),
   });
 
-  extractionService.registerWorker();
-  mediaService.registerWorker();
-  masteryService.registerEventListeners();
-  notificationService.registerWorker();
-  notificationService.registerEventListeners();
-
   return {
-    logger,
-    eventBus,
-    cache,
-    jobQueue,
     authService,
     curriculumService,
     questionService,
@@ -414,10 +467,110 @@ export function createAppContainer(): AppContainer {
     billingService,
     offlineSyncService,
     notificationService,
-    metricsRegistry,
+  };
+}
+
+function registerWorkersAndSubscribersOnce(services: ApplicationServiceSet): () => void {
+  let registered = false;
+  return () => {
+    if (registered) {
+      return;
+    }
+    registered = true;
+    services.extractionService.registerWorker();
+    services.mediaService.registerWorker();
+    services.masteryService.registerEventListeners();
+    services.notificationService.registerWorker();
+    services.notificationService.registerEventListeners();
+  };
+}
+
+/**
+ * Authoritative server Dependency Injection composition root.
+ * - Validates server runtime configuration via parseServerConfig(process.env)
+ * - Enforces PostgreSQL persistence in production and staging (fail-fast ConfigurationError)
+ * - Permits in-memory persistence strictly in development/test when DATABASE_URL is absent
+ * - Exposes only port abstractions to transport routes and middleware
+ */
+export function createAppContainer(
+  rawEnv: Readonly<Record<string, string | undefined>> = process.env,
+): ServerRuntimeContainer {
+  const config = parseServerConfig(rawEnv);
+
+  const logger: Logger = new ConsoleLogger(config.logLevel, { service: 'jamb-platform-api' });
+  const metrics: MetricsPort = new MetricsRegistry();
+  const errorMonitor: ErrorMonitorPort = new StructuredErrorMonitor(logger);
+  const eventBus: EventBus = new InMemoryEventBus(logger, () => metrics.recordDomainEvent());
+  const cache: CachePort = new VersionedMemoryCache(500);
+
+  const jobQueue: JobQueuePort = config.redisUrl
+    ? new BullMqJobQueueAdapter(config.redisUrl, logger)
+    : new InProcessJobQueueAdapter(logger);
+
+  const repos = buildRepositories(config.storageBackend);
+  const providers = buildExternalProviders(logger);
+
+  registerDomainEventSubscribers(eventBus, logger);
+  maybeBootstrapMemoryAdmin(repos.users, config.storageBackend);
+
+  const services = buildApplicationServices({
+    repos,
+    providers,
+    cache,
+    eventBus,
+    jobQueue,
+    logger,
+    metrics,
+  });
+
+  const ensureWorkersRegistered = registerWorkersAndSubscribersOnce(services);
+  ensureWorkersRegistered();
+
+  const createRateLimiter: RateLimiterFactory = (params) => new SlidingWindowRateLimiter(params);
+
+  let closed = false;
+
+  return {
+    logger,
+    eventBus,
+    cache,
+    jobQueue,
+    ...services,
+    metrics,
     errorMonitor,
-    paymentProviders,
-    storageBackend: usePostgres ? 'postgres' : 'memory',
+    paymentProviders: providers.paymentProviders,
+    createRateLimiter,
+    storageBackend: config.storageBackend,
     queueBackend: jobQueue.backend,
+    async checkPersistenceHealth(): Promise<PersistenceHealthStatus> {
+      if (config.storageBackend === 'memory') {
+        return { backend: 'memory', status: 'in_memory', healthy: true };
+      }
+
+      try {
+        const up = await pingDatabase();
+        return {
+          backend: 'postgres',
+          status: up ? 'up' : 'down',
+          healthy: up,
+        };
+      } catch {
+        return {
+          backend: 'postgres',
+          status: 'down',
+          healthy: false,
+        };
+      }
+    },
+    async close(): Promise<void> {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      await jobQueue.close();
+      if (config.storageBackend === 'postgres') {
+        await closeDatabasePool();
+      }
+    },
   };
 }

@@ -1,13 +1,12 @@
 import { ErrorCode } from './error-codes.ts';
 
 /**
- * RFC 7807-inspired safe error payload for API responses and user-facing boundaries.
- * Intentionally excludes stack traces and internal implementation details.
+ * Safe error representation for application boundaries and UI surfaces.
+ * Intentionally excludes HTTP status codes, stack traces, and raw internal diagnostics.
  */
-export interface ErrorPayload {
+export interface SafeErrorPayload {
   readonly code: ErrorCode;
   readonly message: string;
-  readonly statusCode: number;
   readonly correlationId?: string;
   readonly details?: Readonly<Record<string, unknown>>;
   readonly timestamp: string;
@@ -16,7 +15,7 @@ export interface ErrorPayload {
 export interface AppErrorOptions {
   readonly code: ErrorCode;
   readonly message: string;
-  readonly statusCode: number;
+  readonly internalMessage?: string;
   readonly isOperational?: boolean;
   readonly correlationId?: string;
   readonly details?: Readonly<Record<string, unknown>>;
@@ -24,13 +23,13 @@ export interface AppErrorOptions {
 }
 
 /**
- * Base application error providing structured metadata, HTTP status mapping,
- * and safe serialization across architectural boundaries.
+ * Base domain/application error providing structured classification and safe
+ * boundary serialization without coupling inner layers to HTTP transport semantics.
  */
 export class AppError extends Error {
   public readonly code: ErrorCode;
-  public readonly statusCode: number;
   public readonly isOperational: boolean;
+  public readonly internalMessage?: string;
   public readonly correlationId?: string;
   public readonly details?: Readonly<Record<string, unknown>>;
   public readonly timestamp: string;
@@ -39,24 +38,22 @@ export class AppError extends Error {
     super(options.message, options.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = new.target.name;
     this.code = options.code;
-    this.statusCode = options.statusCode;
     this.isOperational = options.isOperational ?? true;
+    this.internalMessage = options.internalMessage;
     this.correlationId = options.correlationId;
     this.details = options.details ? Object.freeze({ ...options.details }) : undefined;
     this.timestamp = new Date().toISOString();
     Object.setPrototypeOf(this, new.target.prototype);
   }
 
-  public toPayload(): ErrorPayload {
-    const payload: ErrorPayload = {
+  public toSafePayload(): SafeErrorPayload {
+    return {
       code: this.code,
       message: this.isOperational ? this.message : 'An unexpected internal error occurred.',
-      statusCode: this.statusCode,
       timestamp: this.timestamp,
       ...(this.correlationId !== undefined ? { correlationId: this.correlationId } : {}),
       ...(this.isOperational && this.details !== undefined ? { details: this.details } : {}),
     };
-    return payload;
   }
 }
 
@@ -69,7 +66,6 @@ export class ValidationError extends AppError {
     super({
       code: ErrorCode.VALIDATION_ERROR,
       message,
-      statusCode: 400,
       isOperational: true,
       details,
       correlationId,
@@ -85,7 +81,6 @@ export class NotFoundError extends AppError {
     super({
       code: ErrorCode.NOT_FOUND,
       message,
-      statusCode: 404,
       isOperational: true,
       details: identifier ? { resource, identifier } : { resource },
       correlationId,
@@ -98,7 +93,6 @@ export class AuthenticationError extends AppError {
     super({
       code: ErrorCode.AUTHENTICATION_REQUIRED,
       message,
-      statusCode: 401,
       isOperational: true,
       correlationId,
     });
@@ -113,7 +107,6 @@ export class AuthorizationError extends AppError {
     super({
       code: ErrorCode.FORBIDDEN,
       message,
-      statusCode: 403,
       isOperational: true,
       correlationId,
     });
@@ -129,7 +122,6 @@ export class ConflictError extends AppError {
     super({
       code: ErrorCode.CONFLICT,
       message,
-      statusCode: 409,
       isOperational: true,
       details,
       correlationId,
@@ -142,24 +134,35 @@ export class RateLimitError extends AppError {
     super({
       code: ErrorCode.RATE_LIMIT_EXCEEDED,
       message,
-      statusCode: 429,
       isOperational: true,
       correlationId,
     });
   }
 }
 
+/**
+ * Upstream provider failure.
+ * Keeps client-facing message generic and safe while retaining provider diagnostics in internalMessage.
+ */
 export class ExternalServiceError extends AppError {
-  constructor(service: string, message: string, cause?: unknown, correlationId?: string) {
+  public readonly service: string;
+
+  constructor(service: string, internalDetail?: string, cause?: unknown, correlationId?: string) {
+    const normalizedService = service.trim() || 'external-provider';
+    const internalSummary = internalDetail?.trim()
+      ? `${normalizedService}: ${internalDetail.trim()}`
+      : `${normalizedService}: upstream failure`;
+
     super({
       code: ErrorCode.EXTERNAL_SERVICE_ERROR,
-      message: `${service}: ${message}`,
-      statusCode: 502,
+      message: `External service '${normalizedService}' is temporarily unavailable.`,
+      internalMessage: internalSummary,
       isOperational: true,
-      details: { service },
+      details: { service: normalizedService },
       cause,
       correlationId,
     });
+    this.service = normalizedService;
   }
 }
 
@@ -168,7 +171,7 @@ export class ConfigurationError extends AppError {
     super({
       code: ErrorCode.CONFIGURATION_ERROR,
       message,
-      statusCode: 500,
+      internalMessage: message,
       isOperational: false,
       details,
     });
@@ -184,7 +187,7 @@ export class InternalError extends AppError {
     super({
       code: ErrorCode.INTERNAL_ERROR,
       message,
-      statusCode: 500,
+      internalMessage: message,
       isOperational: false,
       cause,
       correlationId,

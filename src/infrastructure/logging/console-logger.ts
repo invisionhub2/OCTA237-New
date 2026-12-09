@@ -22,20 +22,23 @@ export function redactContext(value: unknown, seen: WeakSet<object> = new WeakSe
     return '[Circular]';
   }
   seen.add(value);
-
-  if (Array.isArray(value)) {
-    return value.map((item) => redactContext(item, seen));
-  }
-
-  const redacted: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (SENSITIVE_KEY_PATTERN.test(key)) {
-      redacted[key] = '[REDACTED]';
-    } else {
-      redacted[key] = redactContext(entry, seen);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactContext(item, seen));
     }
+
+    const redacted: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (SENSITIVE_KEY_PATTERN.test(key)) {
+        redacted[key] = '[REDACTED]';
+      } else {
+        redacted[key] = redactContext(entry, seen);
+      }
+    }
+    return redacted;
+  } finally {
+    seen.delete(value);
   }
-  return redacted;
 }
 
 export class ConsoleLogger implements Logger {
