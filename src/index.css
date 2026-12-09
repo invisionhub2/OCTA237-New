@@ -1,18 +1,40 @@
 @import 'tailwindcss';
 
+/* ============================================================================
+ * Design Token System — JAMB Examination Intelligence Platform (Phase 4)
+ * 60% Cool Neutral Canvas | 30% Crisp Structural Surfaces | 10% Emerald Accent
+ * ============================================================================ */
 @theme {
-  --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
-  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Public Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
 
-  --color-canvas: #faf8f4;
+  /* Neutrals (cool tint, < 5% saturation) */
+  --color-canvas: #f7f8f9;
   --color-surface: #ffffff;
-  --color-ink: #161917;
-  --color-muted: #575e59;
-  --color-rule: #e3dfd6;
-  --color-forest: #0b3b2e;
-  --color-forest-hover: #082d23;
-  --color-gold: #8c6b22;
+  --color-surface-subtle: #f1f3f5;
+  --color-ink: #111827;
+  --color-ink-secondary: #374151;
+  --color-muted: #5b6472;
+  --color-rule: #e2e6ea;
+  --color-rule-strong: #cbd2d9;
+
+  /* Brand Accent (10% budget) */
+  --color-accent: #0b4f3a;
+  --color-accent-hover: #083d2d;
+  --color-accent-tint: #eef5f2;
+
+  /* Semantic Text States (always paired with explicit text labels) */
+  --color-state-published: #15803d;
+  --color-state-draft: #b45309;
+  --color-state-archived: #475569;
+  --color-state-danger: #b91c1c;
+  --color-state-danger-tint: #fef2f2;
+
+  /* Radii & Motion */
+  --radius-control: 6px;
+  --radius-surface: 8px;
+  --ease-settle: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @layer base {
@@ -20,6 +42,8 @@
     background-color: var(--color-canvas);
     color: var(--color-ink);
     font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -27,5 +51,22 @@
   body {
     margin: 0;
     min-height: 100vh;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 }
