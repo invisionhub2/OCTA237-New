@@ -45,6 +45,8 @@ import type { OfflineOutboxOperation, SyncOperationOutcome } from '../../domain/
 import type { SessionAuthResult } from '../services/auth.service.ts';
 import type { SyllabusTreeResponse } from '../services/curriculum.service.ts';
 import type { MediaAssetWithVariants } from '../services/media.service.ts';
+
+export type { SyllabusTreeResponse };
 import type { AuditLogRecord, PublicUser } from './auth.repository.port.ts';
 import type { DeadLetterJobRecord } from './job-queue.port.ts';
 import type { Logger } from './logger.port.ts';

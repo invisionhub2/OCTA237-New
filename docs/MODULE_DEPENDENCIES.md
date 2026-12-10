@@ -26,11 +26,22 @@ The JAMB Examination Intelligence Platform is structured as a **Modular Monolith
                    Email provider adapter, MetricsRegistry, StructuredErrorMonitor, IndexedDB/Sync)
 ```
 
-### Enforced Rules (verified by `eslint .`)
+### Layer Dependency Allowlists & Enforcement Mechanism
 
-- `src/domain/` has **zero** imports from `application/`, `infrastructure/`, `presentation/`, React, Express, or external SDKs.
-- `src/application/` depends **only** on `src/domain/` and its own `ports/` interfaces.
-- `src/infrastructure/di/container.ts` is the sole composition root selecting `Drizzle*Repository` (when `DATABASE_URL` is configured) or `InMemory*Repository` (for zero-config local preview), and `BullMqJobQueueAdapter` (when `REDIS_URL` is configured) or `InProcessJobQueueAdapter`.
+1. **`src/domain/` (`domain`):** May depend **only** on `domain` modules and explicitly approved pure external libraries (currently none; unknown external packages are rejected by default).
+2. **`src/application/` (`application`):** May depend **only** on `application` modules, `domain` modules, and explicitly approved pure external libraries (currently none; unknown external packages are rejected by default).
+3. **`src/infrastructure/` & `src/db/` (`infrastructure`):** May depend on `infrastructure` modules, `application` ports/services, `domain` modules, and approved infrastructure libraries (`@google/genai`, `bullmq`, `dotenv`, `drizzle-orm`, `ioredis`, `pg`, `zod`, and explicit `node:*` built-ins). `src/infrastructure/config/` is further restricted to config, `application/ports/`, `domain/`, and config libraries (`dotenv`, `zod`), and non-composition-root files cannot import `composition-root` or `src/infrastructure/di/`.
+4. **`src/presentation/` & `src/App.tsx` (`presentation`):** May depend **only** on `presentation` modules, application-facing port contracts (`src/application/ports/`), pure `domain` contracts, and approved UI libraries (`react`, `react-dom`, `lucide-react`, `motion`, `katex`, `virtual:pwa-register`). Direct imports of `application/services/`, `infrastructure/`, `server/`, or `composition-root` are rejected.
+5. **`src/server/` (`server`):** May depend on `server` modules, `application`, `domain`, approved server-side infrastructure (`config/server-env.ts`, `logging/`, `monitoring/`, `security/`), and approved server libraries (`express`, `zod`, `node:crypto`, `node:http`, `node:url`, `node:path`). Direct imports of `presentation/`, `composition-root`, `src/db/`, `persistence/`, `adapters/`, `offline/`, or `http/` are rejected.
+6. **Designated Composition Roots (`composition-root`):** Strictly limited to `server.ts`, `src/infrastructure/di/container.ts`, `src/main.tsx`, and `src/infrastructure/di/browser-container.ts`, which are the only modules privileged to wire concrete adapters, repositories, and DI builders across layers.
+7. **Unclassified Modules (`other`):** Any non-test source file under `src/` outside the recognized layers is flagged as a violation and cannot bypass dependency checks or be imported by any layer.
+
+- **How these rules are enforced:**
+  - **AST Architecture Validation (`npm run arch:check`):** `scripts/check-architecture.ts` enforces all 7 allowlist rules above via the TypeScript Compiler API and `tsconfig.json` module resolution (`ts.resolveModuleName`).
+  - **ESLint Enforcement (`npm run lint`):** `eslint.config.js` provides supplementary pattern-based `no-restricted-imports` guardrails for `src/domain/**` and `src/application/**` alongside React Hooks and code-hygiene checks, but does not enforce cross-layer allowlists across `presentation`, `server`, `infrastructure`, `composition-root`, `other`, aliases, or dynamic imports.
+  - **TypeScript Compiler Validation (`npm run typecheck`):** Validates strict types, `verbatimModuleSyntax`, and module resolution (`tsc --noEmit`).
+  - **Unit/Integration Tests (`npm run test`):** `scripts/__tests__/check-architecture.test.ts` verifies every allowlist boundary and AST edge case, while runtime suites verify application behavior.
+
 - Cross-module notifications (`curriculum.syllabus_version_published`, `cbt.exam_graded`, `billing.subscription_activated`, `analytics.dataset_computed`, `mastery.student_updated`, `sync.batch_applied`) flow decoupled through `EventBus` and `NotificationService`'s transactional outbox (`domain_outbox_events` + `'notifications-dispatch'` worker).
 
 ## 2. Supabase PostgreSQL + Drizzle ORM Setup

@@ -68,10 +68,14 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Run Drizzle SQL Migrations against Staging DB
-        if: ${{ secrets.STAGING_DATABASE_URL != '' }}
         env:
           DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
-        run: npm run db:migrate
+        run: |
+          if [ -n "$DATABASE_URL" ]; then
+            npm run db:migrate
+          else
+            echo "Skipping staging migration: STAGING_DATABASE_URL is not configured."
+          fi
 
   deploy_production:
     name: Deploy Production (Approval + Migration + Health Verification)
@@ -87,7 +91,11 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Run Drizzle SQL Migrations against Production Supabase/PostgreSQL
-        if: ${{ secrets.PROD_DATABASE_URL != '' }}
         env:
           DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
-        run: npm run db:migrate
+        run: |
+          if [ -n "$DATABASE_URL" ]; then
+            npm run db:migrate
+          else
+            echo "Skipping production migration: PROD_DATABASE_URL is not configured."
+          fi

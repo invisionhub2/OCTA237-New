@@ -1,6 +1,5 @@
 import { CheckCircle2, ChevronDown, ChevronRight, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import type { SyllabusTreeResponse } from '../../../application/services/curriculum.service.ts';
 import { Permission } from '../../../domain/auth/rbac.ts';
 import {
   SYLLABUS_STATUS_LABELS,
@@ -10,7 +9,10 @@ import {
   type SyllabusVersion,
 } from '../../../domain/curriculum/entities.ts';
 import { flattenVisibleTree } from '../../../domain/curriculum/syllabus-tree.ts';
-import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
+import {
+  ClientGatewayError,
+  type SyllabusTreeResponse,
+} from '../../../application/ports/browser-workspace.port.ts';
 import {
   Button,
   EmptyState,

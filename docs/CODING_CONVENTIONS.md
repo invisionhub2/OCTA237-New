@@ -14,10 +14,13 @@ src/
 
 ### Dependency Direction
 
-- `domain` imports nothing outside `domain`.
-- `application` imports only `domain` and `application`.
-- `infrastructure` implements `application` ports and may use `domain`.
-- `presentation` calls `application` use cases/hooks and renders UI; never embed domain formulas or raw external SDK calls inside visual components.
+- `domain` imports only `domain` modules and explicitly allowlisted pure external libraries (currently none).
+- `application` imports only `domain` and `application` modules and explicitly allowlisted pure external libraries (currently none).
+- `infrastructure` implements `application` ports and may use `application`, `domain`, and approved infrastructure libraries; `infrastructure/config/*` is restricted to config, `application/ports/`, and `domain/`.
+- `presentation` imports `presentation`, application-facing port contracts (`src/application/ports/`), pure `domain` contracts, and approved UI libraries; never import `application/services/`, `infrastructure/`, `server/`, or `composition-root`.
+- `server` imports `server`, `application`, `domain`, approved server infrastructure (`config/server-env.ts`, `logging/`, `monitoring/`, `security/`), and approved server libraries (`express`, `zod`, explicit `node:*`).
+- Only designated composition roots (`server.ts`, `src/main.tsx`, `src/infrastructure/di/container.ts`, `src/infrastructure/di/browser-container.ts`) may wire concrete implementations and DI builders.
+- Unclassified files under `src/` (`other`) are rejected and cannot bypass dependency rules.
 
 ## 2. Naming Standards
 
@@ -36,7 +39,7 @@ src/
 
 ## 3. TypeScript & Linting Rules
 
-- `strict: true` and `noUncheckedIndexedAccess: true` are mandatory.
+- `strict: true` and `noUncheckedIndexedAccess: true` are mandatory (enforced by `tsc --noEmit`).
 - Avoid `any`; use `unknown` at untrusted boundaries and narrow with explicit type guards.
 - Use `import type` for type-only imports (`verbatimModuleSyntax`).
 - Use standard TypeScript `enum` declarations (no `const enum`).
@@ -80,10 +83,11 @@ Examples:
 Run before opening any pull request:
 
 ```bash
-npm run typecheck     # Strict TypeScript compiler check
-npm run lint          # Type check + ESLint + architecture boundary rules
+npm run typecheck     # TypeScript compiler validation (strict types + module resolution)
+npm run arch:check    # AST architecture allowlist & tsconfig boundary validation
+npm run lint          # ESLint (React Hooks, code hygiene, partial domain/app import globs)
 npm run format:check  # Prettier formatting verification
-npm test              # Automated unit tests (node:test via tsx)
+npm run test          # Automated unit, AST regression, and integration tests (tsx --test)
 npm run build         # Production Vite bundle check
-npm run check         # Full automated verification gate
+npm run check         # Full automated verification gate (runs all of the above)
 ```
