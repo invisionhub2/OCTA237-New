@@ -46,17 +46,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - name: Build Web Docker Image
+        uses: docker/build-push-action@v6
         with:
           context: .
+          file: ./Dockerfile
           push: false
           tags: jamb-intel-web:ci-${{ github.sha }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
-      - uses: docker/build-push-action@v6
+      - name: Build Python Analytics Docker Image
+        uses: docker/build-push-action@v6
         with:
           context: ./python_analytics
-          dockerfile: ./python_analytics/Dockerfile
+          file: ./python_analytics/Dockerfile
           push: false
           tags: jamb-intel-analytics:ci-${{ github.sha }}
           cache-from: type=gha,scope=python-analytics
