@@ -13,7 +13,7 @@ export interface RateLimitCheckResult {
 }
 
 export interface RateLimiterPort {
-  consume(key: string): RateLimitCheckResult;
+  consume(key: string): RateLimitCheckResult | Promise<RateLimitCheckResult>;
 }
 
 export type RateLimiterFactory = (params: {

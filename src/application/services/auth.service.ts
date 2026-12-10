@@ -60,7 +60,6 @@ export class AuthService {
   private readonly auditLogs: AuditLogRepository;
   private readonly crypto: SecurityCryptoPort;
   private readonly eventBus: EventBus;
-  private bootstrapLock = false;
 
   constructor(deps: {
     readonly users: UserRepository;
@@ -89,48 +88,27 @@ export class AuthService {
     input: { readonly email: string; readonly fullName: string; readonly password: string },
     meta: RequestMeta,
   ): Promise<SessionAuthResult> {
-    if (this.bootstrapLock) {
-      throw new ConflictError(
-        'Admin bootstrap is already in progress.',
-        undefined,
-        meta.correlationId,
-      );
-    }
-    this.bootstrapLock = true;
-    try {
-      const hasAdmin = await this.users.hasAnyAdmin();
-      if (hasAdmin) {
-        throw new ConflictError(
-          'An administrator account has already been configured.',
-          undefined,
-          meta.correlationId,
-        );
-      }
+    this.assertPasswordStrength(input.password, meta.correlationId);
+    const passwordHash = await this.crypto.hashPassword(input.password);
+    const user = await this.users.bootstrapAdminAtomically({
+      email: input.email.trim().toLowerCase(),
+      fullName: input.fullName.trim(),
+      passwordHash,
+      role: Role.SUPER_ADMIN,
+    });
 
-      this.assertPasswordStrength(input.password, meta.correlationId);
-      const passwordHash = await this.crypto.hashPassword(input.password);
-      const user = await this.users.create({
-        email: input.email.trim().toLowerCase(),
-        fullName: input.fullName.trim(),
-        passwordHash,
-        role: Role.SUPER_ADMIN,
-      });
+    await this.auditLogs.append({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      action: 'auth.admin_bootstrapped',
+      resourceType: 'user',
+      resourceId: user.id,
+      correlationId: meta.correlationId,
+      metadata: { email: user.email },
+    });
 
-      await this.auditLogs.append({
-        actorId: user.id,
-        actorEmail: user.email,
-        actorRole: user.role,
-        action: 'auth.admin_bootstrapped',
-        resourceType: 'user',
-        resourceId: user.id,
-        correlationId: meta.correlationId,
-        metadata: { email: user.email },
-      });
-
-      return await this.issueSession(user, meta);
-    } finally {
-      this.bootstrapLock = false;
-    }
+    return await this.issueSession(user, meta);
   }
 
   /**

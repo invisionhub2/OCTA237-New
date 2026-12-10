@@ -77,22 +77,26 @@ export function createRateLimitMiddleware(params: {
     windowMs: params.windowMs,
   });
 
-  return (req: Request, res: Response, next: NextFunction): void => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const typed = req as PlatformRequest;
     const key = `${params.bucket}:${getClientIp(req)}`;
-    const result = limiter.consume(key);
-    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
-    if (!result.allowed) {
-      res.setHeader('Retry-After', String(result.retryAfterSeconds));
-      next(
-        new RateLimitError(
-          `Rate limit exceeded. Retry after ${result.retryAfterSeconds} seconds.`,
-          typed.correlationId,
-        ),
-      );
-      return;
+    try {
+      const result = await limiter.consume(key);
+      res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+      if (!result.allowed) {
+        res.setHeader('Retry-After', String(result.retryAfterSeconds));
+        next(
+          new RateLimitError(
+            `Rate limit exceeded. Retry after ${result.retryAfterSeconds} seconds.`,
+            typed.correlationId,
+          ),
+        );
+        return;
+      }
+      next();
+    } catch (error) {
+      next(error);
     }
-    next();
   };
 }
 

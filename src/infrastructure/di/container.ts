@@ -1,6 +1,7 @@
 import type { ServerRuntimeContainer } from '../../application/ports/runtime.port.ts';
 import { closeDatabasePool, pingDatabase } from '../../db/index.ts';
 import { parseServerConfig, type ServerRawEnvSource } from '../config/server-env.ts';
+import { RedisRateLimiter } from '../security/redis-rate-limiter.ts';
 import { SlidingWindowRateLimiter } from '../security/rate-limiter.ts';
 import { buildExternalProviders } from './builders/provider.builder.ts';
 import { buildRepositories } from './builders/repository.builder.ts';
@@ -32,7 +33,10 @@ export function createAppContainer(rawEnv: ServerRawEnvSource = process.env): Ap
     errorMonitor: providers.errorMonitor,
     metrics: providers.metrics,
     paymentProviders: providers.paymentProviders,
-    createRateLimiter: (params) => new SlidingWindowRateLimiter(params),
+    createRateLimiter: (params) =>
+      config.redisUrl
+        ? new RedisRateLimiter({ redisUrl: config.redisUrl, ...params })
+        : new SlidingWindowRateLimiter(params),
     storageBackend: repos.storageBackend,
     queueBackend: providers.queueBackend,
 

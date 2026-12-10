@@ -53,6 +53,7 @@ export interface UserRepository {
   findByEmail(email: string): Promise<UserRecord | null>;
   hasAnyAdmin(): Promise<boolean>;
   create(input: CreateUserInput): Promise<UserRecord>;
+  bootstrapAdminAtomically(input: CreateUserInput): Promise<UserRecord>;
   recordFailedLogin(userId: string, lockedUntil: string | null): Promise<void>;
   resetFailedLogins(userId: string): Promise<void>;
   updateRole(userId: string, role: Role, expectedLockVersion: number): Promise<UserRecord | null>;

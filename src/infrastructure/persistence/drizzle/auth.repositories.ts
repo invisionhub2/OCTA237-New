@@ -161,6 +161,46 @@ export class DrizzleUserRepository implements UserRepository {
     }
   }
 
+  public async bootstrapAdminAtomically(input: CreateUserInput): Promise<UserRecord> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(99991111)`);
+        const [existing] = await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(or(eq(users.role, 'super_admin'), eq(users.role, 'curriculum_admin')))
+          .limit(1);
+
+        if (existing) {
+          throw new ConflictError('An administrator account has already been configured.');
+        }
+
+        const [row] = await tx
+          .insert(users)
+          .values({
+            email: input.email.toLowerCase(),
+            fullName: input.fullName,
+            passwordHash: input.passwordHash,
+            role: input.role,
+          })
+          .returning();
+
+        if (!row) {
+          throw new InternalError('Admin bootstrap insertion failed.');
+        }
+        return mapUserRow(row);
+      });
+    } catch (error) {
+      if (error instanceof ConflictError || error instanceof InternalError) {
+        throw error;
+      }
+      if (getPgErrorCode(error) === '23505') {
+        throw new ConflictError('An account with this email already exists.');
+      }
+      throw new InternalError('Failed to bootstrap admin account transactionally.', error);
+    }
+  }
+
   public async recordFailedLogin(userId: string, lockedUntil: string | null): Promise<void> {
     try {
       await this.db

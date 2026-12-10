@@ -81,6 +81,28 @@ export class InMemoryUserRepository implements UserRepository {
     return false;
   }
 
+  private bootstrapMutex = Promise.resolve();
+
+  public async bootstrapAdminAtomically(input: CreateUserInput): Promise<UserRecord> {
+    let release!: () => void;
+    const nextMutex = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const currentMutex = this.bootstrapMutex;
+    this.bootstrapMutex = nextMutex;
+
+    await currentMutex;
+    try {
+      const hasAdmin = await this.hasAnyAdmin();
+      if (hasAdmin) {
+        throw new ConflictError('An administrator account has already been configured.');
+      }
+      return await this.create(input);
+    } finally {
+      release();
+    }
+  }
+
   public async create(input: CreateUserInput): Promise<UserRecord> {
     const existing = await this.findByEmail(input.email);
     if (existing !== null) {
