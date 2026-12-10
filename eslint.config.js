@@ -5,7 +5,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 
 export default [
   {
-    ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'vite.config.ts'],
+    ignores: ['dist/**', 'dist-server/**', 'node_modules/**', 'coverage/**', 'vite.config.ts'],
   },
   js.configs.recommended,
   {

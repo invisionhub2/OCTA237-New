@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
 import { ConfigurationError, NotFoundError } from './src/domain/errors/app-error.ts';
 import { createAppContainer } from './src/infrastructure/di/container.ts';
 import { serializeHttpError } from './src/server/http/error-mapper.ts';
@@ -60,13 +60,16 @@ async function startServer(): Promise<void> {
   app.use(createErrorHandlerMiddleware(container.logger, container.errorMonitor));
 
   if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const rootDist = path.resolve(__dirname, 'dist');
+    const parentDist = path.resolve(__dirname, '..', 'dist');
+    const distDir = fs.existsSync(rootDist) ? rootDist : parentDist;
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));

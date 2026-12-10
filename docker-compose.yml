@@ -1,6 +1,7 @@
 services:
   # Public-facing edge application container (ONLY HTTP 3000 is published)
   web:
+    image: ${WEB_IMAGE:-jamb-intel-web:local}
     build:
       context: .
       dockerfile: Dockerfile
@@ -111,6 +112,7 @@ services:
 
   # Python Pandas/NumPy historical analytics microservice — internal_net ONLY
   python_analytics:
+    image: ${ANALYTICS_IMAGE:-jamb-intel-analytics:local}
     build:
       context: ./python_analytics
       dockerfile: Dockerfile

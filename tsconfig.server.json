@@ -1,0 +1,39 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist-server",
+    "rootDir": ".",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rewriteRelativeImportExtensions": true,
+    "allowImportingTsExtensions": false,
+    "types": ["node"],
+    "lib": ["ES2022"],
+    "sourceMap": false
+  },
+  "include": [
+    "server.ts",
+    "src/domain/**/*.ts",
+    "src/application/**/*.ts",
+    "src/infrastructure/**/*.ts",
+    "src/db/**/*.ts",
+    "src/server/**/*.ts"
+  ],
+  "exclude": [
+    "dist",
+    "dist-server",
+    "node_modules",
+    "**/*.test.ts",
+    "**/__tests__/**",
+    "src/presentation/**",
+    "src/App.tsx",
+    "src/main.tsx",
+    "src/infrastructure/http/**",
+    "src/infrastructure/offline/**",
+    "src/infrastructure/config/env.ts",
+    "src/infrastructure/di/browser-container.ts",
+    "src/application/ports/browser-workspace.port.ts",
+    "src/application/services/browser-auth.facade.ts"
+  ]
+}

@@ -10,6 +10,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  DEFAULT_REGISTRY: ghcr.io
+
 jobs:
   quality_and_tests:
     name: Typecheck, Lint, Format & Test Pyramid
@@ -40,35 +43,213 @@ jobs:
           pytest -v
 
   container_build:
-    name: Reproducible Docker Build Verification
+    name: Reproducible Docker Build & Container Smoke Tests
     needs: [quality_and_tests, python_analytics_tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+
       - name: Build Web Docker Image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
+          load: true
           push: false
           tags: jamb-intel-web:ci-${{ github.sha }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
+
       - name: Build Python Analytics Docker Image
         uses: docker/build-push-action@v6
         with:
           context: ./python_analytics
           file: ./python_analytics/Dockerfile
+          load: true
           push: false
           tags: jamb-intel-analytics:ci-${{ github.sha }}
           cache-from: type=gha,scope=python-analytics
           cache-to: type=gha,mode=max,scope=python-analytics
 
-  deploy_staging:
-    name: Deploy Staging (Migration Gate + Rolling Update)
-    if: github.ref == 'refs/heads/staging' && github.event_name == 'push'
+      - name: Smoke Test Web Container Startup & Health
+        run: |
+          set -euo pipefail
+          NET="ci-smoke-net-${{ github.run_id }}"
+          PG_NAME="ci-smoke-pg-${{ github.run_id }}"
+          WEB_NAME="ci-smoke-web-${{ github.run_id }}"
+
+          cleanup() {
+            docker rm -f "$WEB_NAME" "$PG_NAME" >/dev/null 2>&1 || true
+            docker network rm "$NET" >/dev/null 2>&1 || true
+          }
+          dump_logs() {
+            echo "=== Docker PS ==="
+            docker ps -a --filter "name=${WEB_NAME}" --filter "name=${PG_NAME}" || true
+            echo "=== Web Container Logs ==="
+            docker logs "$WEB_NAME" 2>&1 || true
+            echo "=== Postgres Container Logs ==="
+            docker logs "$PG_NAME" 2>&1 || true
+          }
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then dump_logs; fi; cleanup; exit "$rc"' EXIT
+
+          docker network create "$NET"
+          docker run -d --name "$PG_NAME" --network "$NET" \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=ci_smoke_password \
+            -e POSTGRES_DB=jamb_smoke \
+            postgres:16-alpine
+
+          for i in $(seq 1 30); do
+            if docker exec "$PG_NAME" pg_isready -U postgres -d jamb_smoke >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$PG_NAME" pg_isready -U postgres -d jamb_smoke
+
+          docker run -d --name "$WEB_NAME" --network "$NET" -p 13000:3000 \
+            -e NODE_ENV=production \
+            -e PORT=3000 \
+            -e DATABASE_URL="postgresql://postgres:ci_smoke_password@${PG_NAME}:5432/jamb_smoke" \
+            -e DATABASE_SSL=false \
+            "jamb-intel-web:ci-${{ github.sha }}"
+
+          healthy=0
+          for i in $(seq 1 45); do
+            running="$(docker inspect -f '{{.State.Running}}' "$WEB_NAME" 2>/dev/null || echo false)"
+            if [ "$running" != "true" ]; then
+              echo "Web container exited unexpectedly during startup."
+              exit 1
+            fi
+            health_status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$WEB_NAME")"
+            if [ "$health_status" = "healthy" ] && curl -fsS http://127.0.0.1:13000/api/v1/health >/dev/null 2>&1; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$healthy" -ne 1 ]; then
+            echo "Web container failed to become healthy within timeout."
+            exit 1
+          fi
+
+          health_json="$(curl -fsS http://127.0.0.1:13000/api/v1/health)"
+          echo "Web /api/v1/health -> ${health_json}"
+          echo "$health_json" | grep -q '"status":"ok"'
+
+          ready_json="$(curl -fsS http://127.0.0.1:13000/api/v1/ready)"
+          echo "Web /api/v1/ready -> ${ready_json}"
+          echo "$ready_json" | grep -q '"database":"up"'
+
+          curl -fsS -o /dev/null http://127.0.0.1:13000/
+          sleep 2
+          test "$(docker inspect -f '{{.State.Running}}' "$WEB_NAME")" = "true"
+
+      - name: Smoke Test Python Analytics Container Startup & Health
+        run: |
+          set -euo pipefail
+          PY_NAME="ci-smoke-py-${{ github.run_id }}"
+
+          cleanup() {
+            docker rm -f "$PY_NAME" >/dev/null 2>&1 || true
+          }
+          dump_logs() {
+            echo "=== Docker PS ==="
+            docker ps -a --filter "name=${PY_NAME}" || true
+            echo "=== Python Analytics Container Logs ==="
+            docker logs "$PY_NAME" 2>&1 || true
+          }
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then dump_logs; fi; cleanup; exit "$rc"' EXIT
+
+          docker run -d --name "$PY_NAME" -p 18081:8081 \
+            "jamb-intel-analytics:ci-${{ github.sha }}"
+
+          healthy=0
+          for i in $(seq 1 30); do
+            running="$(docker inspect -f '{{.State.Running}}' "$PY_NAME" 2>/dev/null || echo false)"
+            if [ "$running" != "true" ]; then
+              echo "Python analytics container exited unexpectedly during startup."
+              exit 1
+            fi
+            health_status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$PY_NAME")"
+            if [ "$health_status" = "healthy" ] && curl -fsS http://127.0.0.1:18081/health >/dev/null 2>&1; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$healthy" -ne 1 ]; then
+            echo "Python analytics container failed to become healthy within timeout."
+            exit 1
+          fi
+
+          py_health="$(curl -fsS http://127.0.0.1:18081/health)"
+          echo "Python /health -> ${py_health}"
+          echo "$py_health" | grep -q '"status":"ok"'
+          sleep 2
+          test "$(docker inspect -f '{{.State.Running}}' "$PY_NAME")" = "true"
+
+  publish_images:
+    name: Publish Immutable Versioned Container Images
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging')
     needs: [container_build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      web_image: ${{ steps.meta.outputs.web_image }}
+      analytics_image: ${{ steps.meta.outputs.analytics_image }}
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve Registry & Immutable Image Tag
+        id: meta
+        run: |
+          REGISTRY="${{ vars.CONTAINER_REGISTRY || env.DEFAULT_REGISTRY }}"
+          OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          TAG="sha-${{ github.sha }}"
+          echo "registry=${REGISTRY}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "web_image=${REGISTRY}/${OWNER}/octa237-web:${TAG}" >> "$GITHUB_OUTPUT"
+          echo "analytics_image=${REGISTRY}/${OWNER}/octa237-python-analytics:${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ steps.meta.outputs.registry }}
+          username: ${{ secrets.REGISTRY_USERNAME || github.actor }}
+          password: ${{ secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push Immutable Web Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.web_image }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - name: Build & Push Immutable Python Analytics Image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./python_analytics
+          file: ./python_analytics/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.analytics_image }}
+          cache-from: type=gha,scope=python-analytics
+          cache-to: type=gha,mode=max,scope=python-analytics
+
+  deploy_staging:
+    name: Deploy Staging (Migrate + Immutable Rollout + Health Gate)
+    if: github.ref == 'refs/heads/staging' && github.event_name == 'push'
+    needs: [publish_images]
     runs-on: ubuntu-latest
     environment: staging
     steps:
@@ -77,21 +258,104 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+
+      - name: Validate Required Staging Deployment Secrets
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+          DEPLOY_HOST: ${{ secrets.STAGING_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.STAGING_DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.STAGING_DEPLOY_SSH_KEY }}
+          DEPLOY_DIR: ${{ secrets.STAGING_DEPLOY_DIR }}
+          HEALTHCHECK_URL: ${{ secrets.STAGING_HEALTHCHECK_URL }}
+        run: |
+          set -euo pipefail
+          for var_name in DATABASE_URL DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_DIR HEALTHCHECK_URL; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "ERROR: Missing required staging secret for ${var_name}. Configure it in GitHub Environment 'staging'."
+              exit 1
+            fi
+          done
+
       - run: npm ci
       - name: Run Drizzle SQL Migrations against Staging DB
         env:
           DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: npm run db:migrate
+
+      - name: Deploy Immutable Images to Staging Host
+        id: deploy
+        env:
+          DEPLOY_HOST: ${{ secrets.STAGING_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.STAGING_DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.STAGING_DEPLOY_SSH_KEY }}
+          DEPLOY_DIR: ${{ secrets.STAGING_DEPLOY_DIR }}
+          WEB_IMAGE: ${{ needs.publish_images.outputs.web_image }}
+          ANALYTICS_IMAGE: ${{ needs.publish_images.outputs.analytics_image }}
+          REGISTRY: ${{ vars.CONTAINER_REGISTRY || env.DEFAULT_REGISTRY }}
+          REGISTRY_USER: ${{ secrets.REGISTRY_USERNAME || github.actor }}
+          REGISTRY_PASS: ${{ secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
         run: |
-          if [ -n "$DATABASE_URL" ]; then
-            npm run db:migrate
-          else
-            echo "Skipping staging migration: STAGING_DATABASE_URL is not configured."
-          fi
+          set -euo pipefail
+          install -m 600 /dev/null ~/.ssh_deploy_key
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh_deploy_key
+          trap 'rm -f ~/.ssh_deploy_key' EXIT
+
+          ssh -i ~/.ssh_deploy_key -o StrictHostKeyChecking=accept-new "${DEPLOY_USER}@${DEPLOY_HOST}" bash -s <<EOF
+            set -euo pipefail
+            cd "${DEPLOY_DIR}"
+            if [ -f .deploy-current.env ]; then
+              cp .deploy-current.env .deploy-previous.env
+            fi
+            printf 'WEB_IMAGE=%s\nANALYTICS_IMAGE=%s\n' "${WEB_IMAGE}" "${ANALYTICS_IMAGE}" > .deploy-current.env
+            echo "${REGISTRY_PASS}" | docker login "${REGISTRY}" -u "${REGISTRY_USER}" --password-stdin
+            docker compose --env-file .deploy-current.env pull web python_analytics
+            docker compose --env-file .deploy-current.env up -d --no-build --remove-orphans python_analytics web
+          EOF
+
+      - name: Post-Deployment Health Verification (Staging)
+        env:
+          HEALTHCHECK_URL: ${{ secrets.STAGING_HEALTHCHECK_URL }}
+        run: |
+          set -euo pipefail
+          base="${HEALTHCHECK_URL%/}"
+          for i in $(seq 1 12); do
+            if curl -fsS "${base}/api/v1/health" | grep -q '"status":"ok"' && curl -fsS "${base}/api/v1/ready" | grep -q '"status":"ready"'; then
+              echo "Staging health & readiness checks passed."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "ERROR: Staging post-deployment health checks failed."
+          exit 1
+
+      - name: Automatic Rollback on Staging Deployment Failure
+        if: failure() && steps.deploy.outcome == 'success'
+        env:
+          DEPLOY_HOST: ${{ secrets.STAGING_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.STAGING_DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.STAGING_DEPLOY_SSH_KEY }}
+          DEPLOY_DIR: ${{ secrets.STAGING_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          install -m 600 /dev/null ~/.ssh_deploy_key
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh_deploy_key
+          trap 'rm -f ~/.ssh_deploy_key' EXIT
+          ssh -i ~/.ssh_deploy_key -o StrictHostKeyChecking=accept-new "${DEPLOY_USER}@${DEPLOY_HOST}" bash -s <<EOF
+            set -euo pipefail
+            cd "${DEPLOY_DIR}"
+            if [ -f .deploy-previous.env ]; then
+              cp .deploy-previous.env .deploy-current.env
+              docker compose --env-file .deploy-current.env up -d --no-build --remove-orphans python_analytics web
+              echo "Rolled back staging to previous immutable release."
+            else
+              echo "No previous release file (.deploy-previous.env) found for automatic rollback."
+            fi
+          EOF
 
   deploy_production:
-    name: Deploy Production (Approval + Migration + Health Verification)
+    name: Deploy Production (Approval + Migrate + Immutable Rollout + Health Gate)
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [container_build]
+    needs: [publish_images]
     runs-on: ubuntu-latest
     environment: production
     steps:
@@ -100,13 +364,96 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
-      - name: Run Drizzle SQL Migrations against Production Supabase/PostgreSQL
+
+      - name: Validate Required Production Deployment Secrets
         env:
           DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+          DEPLOY_HOST: ${{ secrets.PROD_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.PROD_DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROD_DEPLOY_SSH_KEY }}
+          DEPLOY_DIR: ${{ secrets.PROD_DEPLOY_DIR }}
+          HEALTHCHECK_URL: ${{ secrets.PROD_HEALTHCHECK_URL }}
         run: |
-          if [ -n "$DATABASE_URL" ]; then
-            npm run db:migrate
-          else
-            echo "Skipping production migration: PROD_DATABASE_URL is not configured."
-          fi
+          set -euo pipefail
+          for var_name in DATABASE_URL DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_DIR HEALTHCHECK_URL; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "ERROR: Missing required production secret for ${var_name}. Configure it in GitHub Environment 'production'."
+              exit 1
+            fi
+          done
+
+      - run: npm ci
+      - name: Run Drizzle SQL Migrations against Production DB
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: npm run db:migrate
+
+      - name: Deploy Immutable Images to Production Host
+        id: deploy
+        env:
+          DEPLOY_HOST: ${{ secrets.PROD_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.PROD_DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROD_DEPLOY_SSH_KEY }}
+          DEPLOY_DIR: ${{ secrets.PROD_DEPLOY_DIR }}
+          WEB_IMAGE: ${{ needs.publish_images.outputs.web_image }}
+          ANALYTICS_IMAGE: ${{ needs.publish_images.outputs.analytics_image }}
+          REGISTRY: ${{ vars.CONTAINER_REGISTRY || env.DEFAULT_REGISTRY }}
+          REGISTRY_USER: ${{ secrets.REGISTRY_USERNAME || github.actor }}
+          REGISTRY_PASS: ${{ secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          install -m 600 /dev/null ~/.ssh_deploy_key
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh_deploy_key
+          trap 'rm -f ~/.ssh_deploy_key' EXIT
+
+          ssh -i ~/.ssh_deploy_key -o StrictHostKeyChecking=accept-new "${DEPLOY_USER}@${DEPLOY_HOST}" bash -s <<EOF
+            set -euo pipefail
+            cd "${DEPLOY_DIR}"
+            if [ -f .deploy-current.env ]; then
+              cp .deploy-current.env .deploy-previous.env
+            fi
+            printf 'WEB_IMAGE=%s\nANALYTICS_IMAGE=%s\n' "${WEB_IMAGE}" "${ANALYTICS_IMAGE}" > .deploy-current.env
+            echo "${REGISTRY_PASS}" | docker login "${REGISTRY}" -u "${REGISTRY_USER}" --password-stdin
+            docker compose --env-file .deploy-current.env pull web python_analytics
+            docker compose --env-file .deploy-current.env up -d --no-build --remove-orphans python_analytics web
+          EOF
+
+      - name: Post-Deployment Health Verification (Production)
+        env:
+          HEALTHCHECK_URL: ${{ secrets.PROD_HEALTHCHECK_URL }}
+        run: |
+          set -euo pipefail
+          base="${HEALTHCHECK_URL%/}"
+          for i in $(seq 1 12); do
+            if curl -fsS "${base}/api/v1/health" | grep -q '"status":"ok"' && curl -fsS "${base}/api/v1/ready" | grep -q '"status":"ready"'; then
+              echo "Production health & readiness checks passed."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "ERROR: Production post-deployment health checks failed."
+          exit 1
+
+      - name: Automatic Rollback on Production Deployment Failure
+        if: failure() && steps.deploy.outcome == 'success'
+        env:
+          DEPLOY_HOST: ${{ secrets.PROD_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.PROD_DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROD_DEPLOY_SSH_KEY }}
+          DEPLOY_DIR: ${{ secrets.PROD_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          install -m 600 /dev/null ~/.ssh_deploy_key
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh_deploy_key
+          trap 'rm -f ~/.ssh_deploy_key' EXIT
+          ssh -i ~/.ssh_deploy_key -o StrictHostKeyChecking=accept-new "${DEPLOY_USER}@${DEPLOY_HOST}" bash -s <<EOF
+            set -euo pipefail
+            cd "${DEPLOY_DIR}"
+            if [ -f .deploy-previous.env ]; then
+              cp .deploy-previous.env .deploy-current.env
+              docker compose --env-file .deploy-current.env up -d --no-build --remove-orphans python_analytics web
+              echo "Rolled back production to previous immutable release."
+            else
+              echo "No previous release file (.deploy-previous.env) found for automatic rollback."
+            fi
+          EOF
