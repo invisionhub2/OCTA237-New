@@ -129,12 +129,12 @@ This document tracks significant architectural and engineering decisions, the al
 ## ADR-010: Design Token System & Lazy-Loaded Feature Architecture
 
 - **Status:** Accepted (Phase 4)
-- **Problem:** Enterprise academic tools become inconsistent and bundle-heavy when visual styling is ad-hoc and all administrative views load eagerly.
-- **Chosen Approach:** Define semantic Tailwind v4 `@theme` tokens (`src/index.css`) with a 60-30-10 cool-neutral palette, deep emerald academic accent (`#0B4F3A`), `Plus Jakarta Sans` + `Public Sans` + `IBM Plex Mono` (`tabular-nums`), and zero-pill metadata restraint. Organize UI by feature under `src/presentation/features/` with shared primitives in `src/presentation/design-system/` and route-level `React.lazy` code splitting.
+- **Problem:** Enterprise academic tools become inconsistent, inaccessible, and bundle-heavy when visual styling is ad-hoc, modal/form focus management is incomplete, and all administrative views load eagerly.
+- **Chosen Approach:** Define semantic Tailwind v4 `@theme` tokens (`src/index.css`) with a 60-30-10 cool-neutral palette, WCAG AA contrast-verified `--color-muted` (`#505967`) and semantic status/amber/surface/shadow tokens, `Plus Jakarta Sans` + `Public Sans` + `IBM Plex Mono` (`tabular-nums`), reduced-motion rules, and zero-pill metadata restraint. Build accessible shared primitives (`Button` with `loading`/`aria-busy`, `Field` context automatically wiring `aria-invalid` and `aria-describedby` to inputs, depth-aware stacked `Modal` and `Drawer` with focus trapping, `Escape` handling, scroll lock, and trigger focus restoration, `ConfirmDialog`, `AccessDeniedState`, and accessible `SkeletonRows`) under `src/presentation/design-system/primitives.tsx` paired with route-level `React.lazy` code splitting.
 - **Alternatives Considered:** Heavy component library suites; single monolithic dashboard component.
-- **Rationale:** Keeps bundle sizes lean, maintains full WCAG AA contrast and keyboard focus discipline, and separates page composition from API communication.
-- **Performance Implications:** Non-active workspace routes load on demand; tree rendering flattens only expanded nodes.
-- **Security Implications:** Safe React text bindings everywhere (`dangerouslySetInnerHTML` prohibited).
+- **Rationale:** Keeps bundle sizes lean, maintains full WCAG 2.2 AA contrast and keyboard focus discipline, and separates page composition from API communication.
+- **Performance Implications:** Non-active workspace routes load on demand; tree rendering flattens only expanded nodes; `ContentBlockRenderer` and `ExamTimer` isolate expensive math rendering and 1-second timer ticks.
+- **Security Implications:** Safe React text bindings everywhere (`dangerouslySetInnerHTML` used strictly for synchronous KaTeX MathML/HTML output from parsed LaTeX expressions inside a `try/catch` boundary with plain-text fallback).
 - **Maintenance Implications:** Updating a color, radius, or font token updates the entire interface consistently.
 
 ---
@@ -279,3 +279,16 @@ This document tracks significant architectural and engineering decisions, the al
 - **Performance Implications:** Zero runtime overhead; compile-time static AST checks run instantly.
 - **Security Implications:** Token storage remains securely in browser JS module memory (never in `localStorage`/`sessionStorage`), preventing token theft via XSS.
 - **Maintenance Implications:** Automated AST checker (`npm run arch:check`) fails fast on any future architectural boundary violations.
+
+---
+
+## ADR-022: URL-Driven Workspace Routing, Active-Session Guards & UI/Axe Test Suite
+
+- **Status:** Accepted (Phase 4)
+- **Problem:** Component-only React state for workspace navigation breaks browser Back/Forward history, deep links, and refresh persistence, while CBT exam sessions risk accidental mid-exam navigation loss and UI accessibility regressions lacked automated DOM/ARIA verification.
+- **Chosen Approach:** Introduce a pure URL parser/serializer (`src/presentation/routing/workspace-routes.ts`) wired into `WorkspaceShell.tsx` using the browser History API (`pushState`, `replaceState`, `popstate`), query parameter context (`subjectId`, `versionId`), unknown-route 404 fallback, dynamic `document.title`, skip-to-content landmark links, permission-aware nav indicators with shared `AccessDeniedState`, and active CBT session exit confirmation (`ConfirmDialog` + `beforeunload`). Layer headless UI + accessibility integration tests under `src/presentation/__tests__/*.test.tsx` using `jsdom`, `@testing-library/react`, `@testing-library/user-event`, and `axe-core` executed directly inside `npm test` (`tsx --test`).
+- **Alternatives Considered:** Adding `react-router-dom` + Vitest (unnecessary bundle/config complexity for 14 explicit routes and existing `node:test` infrastructure); leaving navigation in React state.
+- **Rationale:** Zero runtime routing dependencies keeps the bundle minimal and enforces strict Clean Architecture (`BrowserAppDependencies` mocks cleanly in tests without touching server/DB code), while `axe-core` verifies structural ARIA/WCAG 2.2 AA compliance automatically on real rendered components.
+- **Performance Implications:** Zero runtime router bundle overhead; `jsdom` UI tests execute in seconds alongside backend/domain suites.
+- **Security Implications:** Frontend route guards only drive UX (`AccessDeniedState`); backend RBAC middleware remains the sole authorization authority.
+- **Maintenance Implications:** Adding a new workspace view requires registering one strongly typed `WORKSPACE_ROUTES` entry and rendering via `WorkspaceShell`.
