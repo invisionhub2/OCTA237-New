@@ -1,5 +1,5 @@
 import { Play, TrendingUp } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import { Permission } from '../../../domain/auth/rbac.ts';
 import type { SubjectWithVersionSummary } from '../../../domain/curriculum/entities.ts';
@@ -21,65 +21,92 @@ const STRATEGY_LABELS: Readonly<Record<PredictionStrategyKey, string>> = {
   baseline_frequency: 'Rolling Frequency Baseline (v1.0)',
 };
 
-export default function PredictionEngineView() {
+export default function PredictionEngineView({
+  initialSubjectId = null,
+}: {
+  readonly initialSubjectId?: string | null;
+}) {
   const { curriculum, predictions } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
-  const [subjectId, setSubjectId] = useState<string>('');
+  const [subjectId, setSubjectId] = useState<string>(initialSubjectId ?? '');
   const [strategyKey, setStrategyKey] = useState<PredictionStrategyKey>(
     'calibrated_logistic_ensemble',
   );
   const [latest, setLatest] = useState<PredictionRunDetail | null>(null);
   const [history, setHistory] = useState<readonly PredictionRun[]>([]);
+  const [loadingSubjects, setLoadingSubjects] = useState(true);
+  const [loadingPredictions, setLoadingPredictions] = useState(false);
   const [running, setRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    void curriculum
-      .listSubjects({ limit: 50 })
-      .then((page) => {
-        if (!active) {
-          return;
-        }
-        setSubjects(page.items);
-        if (page.items.length > 0) {
-          setSubjectId((prev) => prev || page.items[0]!.id);
-        }
-      })
-      .catch(() => {
-        // Handled gracefully
-      });
+    const timer = window.setTimeout(() => {
+      setLoadingSubjects(true);
+      void curriculum
+        .listSubjects({ limit: 50 })
+        .then((page) => {
+          if (!active) {
+            return;
+          }
+          setSubjects(page.items);
+          if (page.items.length > 0) {
+            setSubjectId((prev) => {
+              if (prev && page.items.some((s) => s.id === prev)) {
+                return prev;
+              }
+              if (initialSubjectId && page.items.some((s) => s.id === initialSubjectId)) {
+                return initialSubjectId;
+              }
+              return page.items[0]!.id;
+            });
+          }
+        })
+        .catch((err) => {
+          if (active) {
+            setErrorMsg(
+              err instanceof ClientGatewayError ? err.message : 'Unable to load subjects.',
+            );
+          }
+        })
+        .finally(() => {
+          if (active) {
+            setLoadingSubjects(false);
+          }
+        });
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [curriculum]);
+  }, [curriculum, initialSubjectId]);
 
-  useEffect(() => {
+  const loadPredictions = useCallback(async () => {
     if (!user || !subjectId) {
       return;
     }
-    let active = true;
-    void predictions
-      .getSubjectPredictions(subjectId)
-      .then((res) => {
-        if (active) {
-          setLatest(res.latest);
-          setHistory(res.history);
-          setErrorMsg(null);
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setErrorMsg(
-            err instanceof ClientGatewayError ? err.message : 'Unable to load topic predictions.',
-          );
-        }
-      });
-    return () => {
-      active = false;
-    };
+    setLoadingPredictions(true);
+    setErrorMsg(null);
+    try {
+      const res = await predictions.getSubjectPredictions(subjectId);
+      setLatest(res.latest);
+      setHistory(res.history);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ClientGatewayError ? err.message : 'Unable to load topic predictions.',
+      );
+    } finally {
+      setLoadingPredictions(false);
+    }
   }, [user, subjectId, predictions]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadPredictions();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadPredictions]);
 
   const handleRunModel = async () => {
     if (!subjectId) {
@@ -135,12 +162,17 @@ export default function PredictionEngineView() {
               aria-label="Subject"
               value={subjectId}
               onChange={(e) => setSubjectId(e.target.value)}
+              disabled={subjects.length === 0}
             >
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.code} — {s.name}
-                </option>
-              ))}
+              {subjects.length === 0 ? (
+                <option value="">No subjects</option>
+              ) : (
+                subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code} — {s.name}
+                  </option>
+                ))
+              )}
             </Select>
           </div>
           <div className="w-64">
@@ -161,6 +193,7 @@ export default function PredictionEngineView() {
           {can(Permission.PREDICTION_RUN) ? (
             <Button
               size="sm"
+              loading={running}
               onClick={() => void handleRunModel()}
               disabled={running || !subjectId}
             >
@@ -171,14 +204,36 @@ export default function PredictionEngineView() {
         </div>
       </div>
 
-      {errorMsg ? <InlineAlert tone="error" message={errorMsg} /> : null}
+      {errorMsg ? (
+        <InlineAlert
+          tone="error"
+          message={errorMsg}
+          action={
+            subjectId ? (
+              <Button variant="secondary" size="sm" onClick={() => void loadPredictions()}>
+                Retry
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
 
-      {!latest ? (
-        <SkeletonRows rows={6} columns={4} />
+      {loadingSubjects || loadingPredictions ? (
+        <SkeletonRows rows={6} columns={4} label="Loading topic predictions..." />
+      ) : subjects.length === 0 ? (
+        <EmptyState
+          title="No subjects available"
+          description="Register subjects before generating topic prediction runs."
+        />
+      ) : !latest ? (
+        <EmptyState
+          title="No prediction runs recorded"
+          description="Run a backtest and calibrated forecast for this subject to inspect topic probabilities."
+        />
       ) : (
         <>
           {/* Backtesting & Calibration Scorecard */}
-          <div className="grid gap-4 rounded-[var(--radius-surface)] border border-rule bg-surface p-5 sm:grid-cols-5">
+          <div className="grid gap-4 rounded-[var(--radius-surface)] border border-rule bg-surface p-5 shadow-[var(--shadow-surface)] sm:grid-cols-5">
             <div>
               <p className="text-xs text-muted">Active Model</p>
               <p className="mt-1 font-mono text-xs font-semibold text-ink">
@@ -224,15 +279,25 @@ export default function PredictionEngineView() {
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-[var(--radius-surface)] border border-rule bg-surface">
+          <div className="overflow-x-auto rounded-[var(--radius-surface)] border border-rule bg-surface shadow-[var(--shadow-surface)]">
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-rule bg-surface-subtle text-xs text-ink-secondary">
-                  <th className="px-4 py-3 font-medium">Rank</th>
-                  <th className="px-4 py-3 font-medium">Topic</th>
-                  <th className="px-4 py-3 font-medium">Calibrated Probability</th>
-                  <th className="px-4 py-3 font-medium">Expected Share</th>
-                  <th className="px-4 py-3 font-medium">Evidence &amp; Drivers</th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Rank
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Topic
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Calibrated Probability
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Expected Share
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Evidence &amp; Drivers
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-rule">
@@ -273,7 +338,7 @@ export default function PredictionEngineView() {
           </div>
 
           {latest.run.backtestMetrics.calibrationCurve.length > 0 ? (
-            <section className="rounded-[var(--radius-surface)] border border-rule bg-surface p-5 space-y-3">
+            <section className="rounded-[var(--radius-surface)] border border-rule bg-surface p-5 space-y-3 shadow-[var(--shadow-surface)]">
               <div className="flex items-center gap-2">
                 <TrendingUp className="h-4 w-4 text-accent" aria-hidden="true" />
                 <h2 className="text-sm font-semibold text-ink">

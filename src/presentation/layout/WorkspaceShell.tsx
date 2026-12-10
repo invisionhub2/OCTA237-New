@@ -8,6 +8,7 @@ import {
   GitBranch,
   HardDriveDownload,
   History,
+  Lock,
   LogIn,
   LogOut,
   Menu,
@@ -16,15 +17,38 @@ import {
   Target,
   TrendingUp,
   Upload,
-  X,
 } from 'lucide-react';
-import { Suspense, lazy, useCallback, useState, type ComponentType } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+} from 'react';
 import { Permission, ROLE_LABELS } from '../../domain/auth/rbac.ts';
 import { OfflineIndicator } from '../components/OfflineIndicator.tsx';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
-import { Button, SkeletonRows } from '../design-system/primitives.tsx';
+import {
+  AccessDeniedState,
+  Button,
+  ConfirmDialog,
+  Drawer,
+  EmptyState,
+  SkeletonRows,
+} from '../design-system/primitives.tsx';
 import { useAuth } from '../features/auth/AuthContext.tsx';
 import { AuthModal } from '../features/auth/AuthModal.tsx';
+import {
+  WORKSPACE_ROUTES,
+  buildWorkspaceUrl,
+  getRouteDefinition,
+  parseWorkspaceLocation,
+  type NavSection,
+  type WorkspaceLocationState,
+  type WorkspaceRoute,
+} from '../routing/workspace-routes.ts';
 
 const SubjectsView = lazy(() => import('../features/subjects/SubjectsView.tsx'));
 const SyllabusExplorerView = lazy(() => import('../features/syllabus/SyllabusExplorerView.tsx'));
@@ -44,287 +68,326 @@ const NotificationsAndMonitoringView = lazy(
   () => import('../features/monitoring/NotificationsAndMonitoringView.tsx'),
 );
 
-type WorkspaceRoute =
-  | 'subjects'
-  | 'syllabus'
-  | 'import'
-  | 'versions'
-  | 'cbt'
-  | 'analytics'
-  | 'predictions'
-  | 'mastery'
-  | 'billing'
-  | 'offline'
-  | 'notifications'
-  | 'access'
-  | 'audit';
+const ROUTE_ICONS: Readonly<
+  Record<WorkspaceRoute, ComponentType<{ className?: string; 'aria-hidden'?: boolean }>>
+> = {
+  cbt: ClipboardCheck,
+  analytics: BarChart3,
+  predictions: TrendingUp,
+  mastery: Target,
+  subjects: BookOpen,
+  syllabus: GitBranch,
+  import: Upload,
+  versions: History,
+  billing: CreditCard,
+  offline: HardDriveDownload,
+  notifications: Bell,
+  access: Shield,
+  audit: FileClock,
+};
 
-interface NavItem {
-  readonly id: WorkspaceRoute;
-  readonly label: string;
-  readonly section: 'Practice & Intelligence' | 'Curriculum' | 'Account & Offline' | 'Governance';
-  readonly icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
-  readonly requiredPermission?: Permission;
+const NAV_SECTIONS: readonly NavSection[] = [
+  'Practice & Intelligence',
+  'Curriculum',
+  'Account & Offline',
+  'Governance',
+];
+
+function readBrowserLocation(): WorkspaceLocationState {
+  if (typeof window === 'undefined') {
+    return { kind: 'matched', route: 'subjects', subjectId: null, versionId: null };
+  }
+  return parseWorkspaceLocation(window.location.pathname, window.location.search);
 }
 
-const NAV_ITEMS: readonly NavItem[] = [
-  {
-    id: 'cbt',
-    label: 'Practice & CBT',
-    section: 'Practice & Intelligence',
-    icon: ClipboardCheck,
-    requiredPermission: Permission.EXAM_PRACTICE,
-  },
-  {
-    id: 'analytics',
-    label: 'Historical Analytics',
-    section: 'Practice & Intelligence',
-    icon: BarChart3,
-    requiredPermission: Permission.ANALYTICS_READ,
-  },
-  {
-    id: 'predictions',
-    label: 'Topic Predictions',
-    section: 'Practice & Intelligence',
-    icon: TrendingUp,
-    requiredPermission: Permission.PREDICTION_READ,
-  },
-  {
-    id: 'mastery',
-    label: 'Mastery & Study Plan',
-    section: 'Practice & Intelligence',
-    icon: Target,
-    requiredPermission: Permission.MASTERY_READ,
-  },
-  { id: 'subjects', label: 'Subjects', section: 'Curriculum', icon: BookOpen },
-  { id: 'syllabus', label: 'Syllabus Tree', section: 'Curriculum', icon: GitBranch },
-  {
-    id: 'import',
-    label: 'Bulk Import',
-    section: 'Curriculum',
-    icon: Upload,
-    requiredPermission: Permission.SYLLABUS_IMPORT_BULK,
-  },
-  { id: 'versions', label: 'Version History', section: 'Curriculum', icon: History },
-  {
-    id: 'billing',
-    label: 'Subscriptions',
-    section: 'Account & Offline',
-    icon: CreditCard,
-    requiredPermission: Permission.BILLING_MANAGE,
-  },
-  {
-    id: 'offline',
-    label: 'Offline & Sync',
-    section: 'Account & Offline',
-    icon: HardDriveDownload,
-    requiredPermission: Permission.OFFLINE_SYNC,
-  },
-  {
-    id: 'notifications',
-    label: 'Notifications & Health',
-    section: 'Governance',
-    icon: Bell,
-    requiredPermission: Permission.NOTIFICATION_READ,
-  },
-  {
-    id: 'access',
-    label: 'Access & Roles',
-    section: 'Governance',
-    icon: Shield,
-    requiredPermission: Permission.USER_READ,
-  },
-  {
-    id: 'audit',
-    label: 'Audit Trail',
-    section: 'Governance',
-    icon: FileClock,
-    requiredPermission: Permission.AUDIT_READ,
-  },
-];
+interface PendingNavigation {
+  readonly route: WorkspaceRoute;
+  readonly subjectId?: string | null;
+  readonly versionId?: string | null;
+}
 
 export function WorkspaceShell() {
   const { user, can, needsAdminBootstrap, openAuthModal, logout } = useAuth();
-  const [route, setRoute] = useState<WorkspaceRoute>('subjects');
+  const [locationState, setLocationState] = useState<WorkspaceLocationState>(readBrowserLocation);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
-  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [isCreateSubjectOpen, setIsCreateSubjectOpen] = useState(false);
+  const [hasActiveCbtSession, setHasActiveCbtSession] = useState(false);
+  const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
 
-  const activeNav = NAV_ITEMS.find((item) => item.id === route) ?? NAV_ITEMS[0]!;
+  const mainRef = useRef<HTMLElement>(null);
+  const drawerTriggerRef = useRef<HTMLButtonElement>(null);
 
-  const handleOpenSyllabus = useCallback((subjectId: string, versionId?: string | null) => {
-    setSelectedSubjectId(subjectId);
-    setSelectedVersionId(versionId ?? null);
-    setRoute('syllabus');
-    setMobileMenuOpen(false);
+  const currentRoute: WorkspaceRoute | null =
+    locationState.kind === 'matched' ? locationState.route : null;
+  const selectedSubjectId = locationState.subjectId;
+  const selectedVersionId = locationState.versionId;
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setLocationState(readBrowserLocation());
+      setMobileMenuOpen(false);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const handleSelectContext = useCallback((subjectId: string, versionId: string | null) => {
-    setSelectedSubjectId(subjectId);
-    setSelectedVersionId(versionId);
-  }, []);
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    if (locationState.kind === 'not-found') {
+      document.title = 'Page Not Found — JAMB Examination Intelligence Platform';
+      return;
+    }
+    const def = getRouteDefinition(locationState.route);
+    document.title = `${def.label} — JAMB Examination Intelligence Platform`;
+  }, [locationState]);
 
-  const intelligenceNav = NAV_ITEMS.filter((i) => i.section === 'Practice & Intelligence');
-  const curriculumNav = NAV_ITEMS.filter((i) => i.section === 'Curriculum');
-  const accountNav = NAV_ITEMS.filter((i) => i.section === 'Account & Offline');
-  const governanceNav = NAV_ITEMS.filter((i) => i.section === 'Governance');
+  const commitNavigation = useCallback(
+    (
+      nextRoute: WorkspaceRoute,
+      options?: {
+        readonly subjectId?: string | null;
+        readonly versionId?: string | null;
+        readonly replace?: boolean;
+      },
+    ) => {
+      const nextSubjectId =
+        options && 'subjectId' in options ? (options.subjectId ?? null) : selectedSubjectId;
+      const nextVersionId =
+        options && 'versionId' in options ? (options.versionId ?? null) : selectedVersionId;
 
-  const renderNavSection = (title: string, items: readonly NavItem[]) => (
-    <div>
-      <p className="px-3 text-xs font-medium text-muted">{title}</p>
-      <ul className="mt-1.5 space-y-0.5">
-        {items.map((item) => {
-          const Icon = item.icon;
-          const isActive = route === item.id;
-          const isLocked = item.requiredPermission !== undefined && !can(item.requiredPermission);
-          return (
-            <li key={item.id}>
-              <button
-                type="button"
-                onClick={() => {
-                  setRoute(item.id);
-                  setMobileMenuOpen(false);
-                }}
-                aria-current={isActive ? 'page' : undefined}
-                className={`flex w-full items-center gap-2.5 rounded-[var(--radius-control)] px-3 py-2 text-sm whitespace-nowrap transition-colors duration-150 ${
-                  isActive
-                    ? 'bg-accent-tint font-semibold text-accent'
-                    : isLocked
-                      ? 'text-muted/75 hover:bg-surface-subtle hover:text-ink-secondary'
-                      : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden={true} />
-                <span className="truncate">{item.label}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+      const nextUrl = buildWorkspaceUrl(nextRoute, {
+        subjectId: nextSubjectId,
+        versionId: nextVersionId,
+      });
+
+      if (typeof window !== 'undefined') {
+        const currentFull = `${window.location.pathname}${window.location.search}`;
+        if (currentFull !== nextUrl) {
+          if (options?.replace) {
+            window.history.replaceState(null, '', nextUrl);
+          } else {
+            window.history.pushState(null, '', nextUrl);
+          }
+        }
+      }
+
+      setLocationState({
+        kind: 'matched',
+        route: nextRoute,
+        subjectId: nextSubjectId,
+        versionId: nextVersionId,
+      });
+      setMobileMenuOpen(false);
+    },
+    [selectedSubjectId, selectedVersionId],
   );
+
+  const navigateTo = useCallback(
+    (
+      nextRoute: WorkspaceRoute,
+      options?: {
+        readonly subjectId?: string | null;
+        readonly versionId?: string | null;
+        readonly replace?: boolean;
+      },
+    ) => {
+      if (hasActiveCbtSession && currentRoute === 'cbt' && nextRoute !== 'cbt') {
+        setPendingNav({
+          route: nextRoute,
+          subjectId: options?.subjectId,
+          versionId: options?.versionId,
+        });
+        setMobileMenuOpen(false);
+        return;
+      }
+      commitNavigation(nextRoute, options);
+    },
+    [hasActiveCbtSession, currentRoute, commitNavigation],
+  );
+
+  const handleOpenSyllabus = useCallback(
+    (subjectId: string, versionId?: string | null) => {
+      navigateTo('syllabus', { subjectId, versionId: versionId ?? null });
+    },
+    [navigateTo],
+  );
+
+  const handlePracticeSubject = useCallback(
+    (subjectId: string) => {
+      navigateTo('cbt', { subjectId, versionId: null });
+    },
+    [navigateTo],
+  );
+
+  const handleSelectContext = useCallback(
+    (subjectId: string, versionId: string | null) => {
+      if (currentRoute) {
+        commitNavigation(currentRoute, { subjectId, versionId, replace: true });
+      }
+    },
+    [currentRoute, commitNavigation],
+  );
+
+  const activeNavDef = currentRoute ? getRouteDefinition(currentRoute) : null;
+  const isRouteLocked =
+    activeNavDef?.requiredPermission !== undefined && !can(activeNavDef.requiredPermission);
+
+  const renderNavSection = (sectionTitle: NavSection) => {
+    const items = WORKSPACE_ROUTES.filter((item) => item.section === sectionTitle);
+    return (
+      <div key={sectionTitle}>
+        <p className="px-3 text-xs font-semibold text-muted">{sectionTitle}</p>
+        <ul className="mt-1.5 space-y-0.5">
+          {items.map((item) => {
+            const Icon = ROUTE_ICONS[item.id];
+            const isActive = currentRoute === item.id;
+            const isLocked = item.requiredPermission !== undefined && !can(item.requiredPermission);
+            const href = buildWorkspaceUrl(item.id, {
+              subjectId: selectedSubjectId,
+              versionId: item.id === 'syllabus' ? selectedVersionId : null,
+            });
+            return (
+              <li key={item.id}>
+                <a
+                  href={href}
+                  onClick={(event) => {
+                    if (
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.shiftKey ||
+                      event.altKey ||
+                      event.button !== 0
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    navigateTo(item.id);
+                  }}
+                  aria-current={isActive ? 'page' : undefined}
+                  aria-label={isLocked ? `${item.label} (locked)` : item.label}
+                  className={`flex w-full items-center justify-between gap-2.5 rounded-[var(--radius-control)] px-3 py-2 text-sm whitespace-nowrap transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+                    isActive
+                      ? 'bg-accent-tint font-semibold text-accent'
+                      : isLocked
+                        ? 'text-muted hover:bg-surface-subtle hover:text-ink-secondary'
+                        : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden={true} />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {isLocked ? (
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden={true} />
+                  ) : null}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  };
+
+  const renderUserFooter = () =>
+    user ? (
+      <div className="space-y-3">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium text-ink">{user.fullName}</p>
+          <p className="truncate text-xs text-muted">
+            {ROLE_LABELS[user.role]} · {user.email}
+          </p>
+        </div>
+        <Button variant="secondary" size="sm" className="w-full" onClick={() => void logout()}>
+          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+          Sign out
+        </Button>
+      </div>
+    ) : (
+      <Button variant="secondary" size="sm" className="w-full" onClick={openAuthModal}>
+        <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+        {needsAdminBootstrap ? 'Admin setup / Sign in' : 'Sign in'}
+      </Button>
+    );
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          mainRef.current?.focus();
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-[var(--radius-control)] focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-[var(--shadow-elevated)]"
+      >
+        Skip to main content
+      </a>
+
       {/* Desktop Sidebar (248px fixed) */}
       <aside className="hidden w-[248px] shrink-0 flex-col border-r border-rule bg-surface lg:flex">
         <div className="flex h-16 items-center border-b border-rule px-5">
-          <button
-            type="button"
-            onClick={() => setRoute('subjects')}
-            className="font-display text-base font-bold tracking-tight text-ink whitespace-nowrap"
+          <a
+            href="/subjects"
+            onClick={(e) => {
+              e.preventDefault();
+              navigateTo('subjects');
+            }}
+            className="font-display text-base font-bold tracking-tight text-ink whitespace-nowrap rounded-[var(--radius-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             JAMB Intelligence
-          </button>
+          </a>
         </div>
 
         <nav
           aria-label="Workspace navigation"
           className="flex-1 space-y-6 overflow-y-auto px-3 py-5"
         >
-          {renderNavSection('Practice & Intelligence', intelligenceNav)}
-          {renderNavSection('Curriculum', curriculumNav)}
-          {renderNavSection('Account & Offline', accountNav)}
-          {renderNavSection('Governance', governanceNav)}
+          {NAV_SECTIONS.map((section) => renderNavSection(section))}
         </nav>
 
-        <div className="border-t border-rule p-4">
-          {user ? (
-            <div className="space-y-3">
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-ink">{user.fullName}</p>
-                <p className="truncate text-xs text-muted">
-                  {ROLE_LABELS[user.role]} · {user.email}
-                </p>
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="w-full"
-                onClick={() => void logout()}
-              >
-                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                Sign out
-              </Button>
-            </div>
-          ) : (
-            <Button variant="secondary" size="sm" className="w-full" onClick={openAuthModal}>
-              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-              {needsAdminBootstrap ? 'Admin setup / Sign in' : 'Sign in'}
-            </Button>
-          )}
-        </div>
+        <div className="border-t border-rule p-4">{renderUserFooter()}</div>
       </aside>
 
-      {/* Mobile Drawer */}
-      {mobileMenuOpen ? (
-        <div className="fixed inset-0 z-40 flex lg:hidden" role="dialog" aria-modal="true">
-          <div
-            className="fixed inset-0 bg-ink/40"
-            onClick={() => setMobileMenuOpen(false)}
-            aria-hidden="true"
-          />
-          <aside className="relative z-10 flex w-[264px] flex-col border-r border-rule bg-surface">
-            <div className="flex h-14 items-center justify-between border-b border-rule px-4">
-              <span className="font-display text-base font-bold tracking-tight text-ink">
-                JAMB Intelligence
-              </span>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                aria-label="Close navigation menu"
-                className="flex h-9 w-9 items-center justify-center rounded text-muted hover:bg-surface-subtle"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-            <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
-              {renderNavSection('Practice & Intelligence', intelligenceNav)}
-              {renderNavSection('Curriculum', curriculumNav)}
-              {renderNavSection('Account & Offline', accountNav)}
-              {renderNavSection('Governance', governanceNav)}
-            </nav>
-            <div className="border-t border-rule p-4">
-              {user ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="w-full"
-                  onClick={() => void logout()}
-                >
-                  Sign out
-                </Button>
-              ) : (
-                <Button variant="primary" size="sm" className="w-full" onClick={openAuthModal}>
-                  Sign in
-                </Button>
-              )}
-            </div>
-          </aside>
-        </div>
-      ) : null}
+      {/* Accessible Mobile Navigation Drawer */}
+      <Drawer
+        id="mobile-workspace-nav"
+        open={mobileMenuOpen}
+        title="JAMB Intelligence"
+        onClose={() => setMobileMenuOpen(false)}
+        className="lg:hidden"
+        footer={renderUserFooter()}
+      >
+        <nav aria-label="Mobile workspace navigation" className="space-y-6 px-3 py-5">
+          {NAV_SECTIONS.map((section) => renderNavSection(section))}
+        </nav>
+      </Drawer>
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-rule bg-surface px-4 sm:px-8">
           <div className="flex min-w-0 items-center gap-3">
             <button
+              ref={drawerTriggerRef}
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] text-ink-secondary hover:bg-surface-subtle lg:hidden"
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-workspace-nav"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--radius-control)] text-ink-secondary transition-colors hover:bg-surface-subtle hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent lg:hidden"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
             <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm truncate">
-              <span className="text-muted whitespace-nowrap">{activeNav.section}</span>
+              <span className="text-muted whitespace-nowrap">
+                {activeNavDef ? activeNavDef.section : 'Navigation'}
+              </span>
               <span className="text-rule-strong" aria-hidden="true">
                 /
               </span>
               <span className="font-medium text-ink truncate whitespace-nowrap">
-                {activeNav.label}
+                {activeNavDef ? activeNavDef.label : 'Not Found'}
               </span>
             </nav>
           </div>
@@ -332,7 +395,7 @@ export function WorkspaceShell() {
           <div className="flex items-center gap-3 shrink-0">
             <OfflineIndicator />
             <PWAInstallButton />
-            {route === 'subjects' && can(Permission.SUBJECT_WRITE) ? (
+            {currentRoute === 'subjects' && can(Permission.SUBJECT_WRITE) ? (
               <Button size="sm" onClick={() => setIsCreateSubjectOpen(true)}>
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add subject
@@ -345,50 +408,113 @@ export function WorkspaceShell() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 py-8 sm:px-8">
-          <Suspense fallback={<SkeletonRows rows={6} columns={4} />}>
-            {route === 'cbt' ? (
-              <PracticeCbtView />
-            ) : route === 'analytics' ? (
-              <HistoricalAnalyticsView />
-            ) : route === 'predictions' ? (
-              <PredictionEngineView />
-            ) : route === 'mastery' ? (
-              <PersonalisationView />
-            ) : route === 'billing' ? (
-              <BillingView />
-            ) : route === 'offline' ? (
-              <OfflineCenterView />
-            ) : route === 'subjects' ? (
-              <SubjectsView
-                onOpenSyllabus={handleOpenSyllabus}
-                isCreateOpen={isCreateSubjectOpen}
-                onOpenCreate={() => setIsCreateSubjectOpen(true)}
-                onCloseCreate={() => setIsCreateSubjectOpen(false)}
-              />
-            ) : route === 'syllabus' ? (
-              <SyllabusExplorerView
-                selectedSubjectId={selectedSubjectId}
-                selectedVersionId={selectedVersionId}
-                onSelectContext={handleSelectContext}
-              />
-            ) : route === 'import' ? (
-              <BulkImportView onOpenSyllabus={handleOpenSyllabus} />
-            ) : route === 'versions' ? (
-              <VersionHistoryView
-                selectedSubjectId={selectedSubjectId}
-                onInspectVersion={handleOpenSyllabus}
-              />
-            ) : route === 'notifications' ? (
-              <NotificationsAndMonitoringView />
-            ) : route === 'access' ? (
-              <AccessControlView />
-            ) : (
-              <AuditLogView />
-            )}
-          </Suspense>
+        <main
+          id="main-content"
+          ref={mainRef}
+          tabIndex={-1}
+          className="mx-auto w-full max-w-[1200px] flex-1 px-4 py-8 focus:outline-none sm:px-8"
+        >
+          {locationState.kind === 'not-found' ? (
+            <EmptyState
+              title={`Page not found (${locationState.requestedPath})`}
+              description="The requested workspace route does not exist. Select a valid section from the navigation or return to the subject registry."
+              action={
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <Button onClick={() => navigateTo('subjects')}>Browse subjects</Button>
+                  <Button variant="secondary" onClick={() => navigateTo('cbt')}>
+                    Practice &amp; CBT
+                  </Button>
+                </div>
+              }
+            />
+          ) : isRouteLocked && activeNavDef ? (
+            <AccessDeniedState
+              title={activeNavDef.deniedTitle ?? 'Access restricted'}
+              description={
+                activeNavDef.deniedDescription ??
+                'Your current account role does not grant permission to view this section.'
+              }
+              isAuthenticated={user !== null}
+              onSignIn={openAuthModal}
+              onGoHome={() => navigateTo('subjects')}
+            />
+          ) : (
+            <Suspense fallback={<SkeletonRows rows={6} columns={4} label="Loading view..." />}>
+              {currentRoute === 'cbt' ? (
+                <PracticeCbtView
+                  initialSubjectId={selectedSubjectId}
+                  onActiveSessionChange={setHasActiveCbtSession}
+                />
+              ) : currentRoute === 'analytics' ? (
+                <HistoricalAnalyticsView initialSubjectId={selectedSubjectId} />
+              ) : currentRoute === 'predictions' ? (
+                <PredictionEngineView initialSubjectId={selectedSubjectId} />
+              ) : currentRoute === 'mastery' ? (
+                <PersonalisationView
+                  initialSubjectId={selectedSubjectId}
+                  onPracticeSubject={handlePracticeSubject}
+                />
+              ) : currentRoute === 'billing' ? (
+                <BillingView />
+              ) : currentRoute === 'offline' ? (
+                <OfflineCenterView />
+              ) : currentRoute === 'subjects' ? (
+                <SubjectsView
+                  onOpenSyllabus={handleOpenSyllabus}
+                  onPracticeSubject={
+                    can(Permission.EXAM_PRACTICE) ? handlePracticeSubject : undefined
+                  }
+                  isCreateOpen={isCreateSubjectOpen}
+                  onOpenCreate={() => setIsCreateSubjectOpen(true)}
+                  onCloseCreate={() => setIsCreateSubjectOpen(false)}
+                />
+              ) : currentRoute === 'syllabus' ? (
+                <SyllabusExplorerView
+                  selectedSubjectId={selectedSubjectId}
+                  selectedVersionId={selectedVersionId}
+                  onSelectContext={handleSelectContext}
+                  onPracticeSubject={
+                    can(Permission.EXAM_PRACTICE) ? handlePracticeSubject : undefined
+                  }
+                />
+              ) : currentRoute === 'import' ? (
+                <BulkImportView onOpenSyllabus={handleOpenSyllabus} />
+              ) : currentRoute === 'versions' ? (
+                <VersionHistoryView
+                  selectedSubjectId={selectedSubjectId}
+                  onInspectVersion={handleOpenSyllabus}
+                />
+              ) : currentRoute === 'notifications' ? (
+                <NotificationsAndMonitoringView />
+              ) : currentRoute === 'access' ? (
+                <AccessControlView />
+              ) : (
+                <AuditLogView />
+              )}
+            </Suspense>
+          )}
         </main>
       </div>
+
+      <ConfirmDialog
+        open={pendingNav !== null}
+        title="Leave active CBT simulation?"
+        description="Your selected answers have been autosaved, and the server exam timer continues running until submission or expiration."
+        confirmLabel="Leave simulation"
+        cancelLabel="Stay in exam"
+        onConfirm={() => {
+          const target = pendingNav;
+          setPendingNav(null);
+          setHasActiveCbtSession(false);
+          if (target) {
+            commitNavigation(target.route, {
+              subjectId: target.subjectId,
+              versionId: target.versionId,
+            });
+          }
+        }}
+        onClose={() => setPendingNav(null)}
+      />
 
       <AuthModal />
     </div>

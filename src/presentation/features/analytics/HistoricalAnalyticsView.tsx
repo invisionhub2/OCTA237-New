@@ -1,5 +1,5 @@
 import { BarChart3, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import type { AnalyticsDatasetDetail } from '../../../domain/analytics/entities.ts';
 import { Permission } from '../../../domain/auth/rbac.ts';
@@ -14,66 +14,93 @@ import {
 } from '../../design-system/primitives.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
-export default function HistoricalAnalyticsView() {
+export default function HistoricalAnalyticsView({
+  initialSubjectId = null,
+}: {
+  readonly initialSubjectId?: string | null;
+}) {
   const { curriculum, analytics } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
-  const [subjectId, setSubjectId] = useState<string>('');
+  const [subjectId, setSubjectId] = useState<string>(initialSubjectId ?? '');
   const [detail, setDetail] = useState<AnalyticsDatasetDetail | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loadingSubjects, setLoadingSubjects] = useState(true);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [recomputing, setRecomputing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    void curriculum
-      .listSubjects({ limit: 50 })
-      .then((page) => {
-        if (!active) {
-          return;
-        }
-        setSubjects(page.items);
-        if (page.items.length > 0) {
-          setSubjectId((prev) => prev || page.items[0]!.id);
-        }
-      })
-      .catch(() => {
-        // Handled by main view
-      });
+    const timer = window.setTimeout(() => {
+      setLoadingSubjects(true);
+      void curriculum
+        .listSubjects({ limit: 50 })
+        .then((page) => {
+          if (!active) {
+            return;
+          }
+          setSubjects(page.items);
+          if (page.items.length > 0) {
+            setSubjectId((prev) => {
+              if (prev && page.items.some((s) => s.id === prev)) {
+                return prev;
+              }
+              if (initialSubjectId && page.items.some((s) => s.id === initialSubjectId)) {
+                return initialSubjectId;
+              }
+              return page.items[0]!.id;
+            });
+          }
+        })
+        .catch((err) => {
+          if (active) {
+            setErrorMsg(
+              err instanceof ClientGatewayError ? err.message : 'Unable to load subjects.',
+            );
+          }
+        })
+        .finally(() => {
+          if (active) {
+            setLoadingSubjects(false);
+          }
+        });
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [curriculum]);
+  }, [curriculum, initialSubjectId]);
 
-  useEffect(() => {
+  const loadAnalytics = useCallback(async () => {
     if (!user || !subjectId) {
       return;
     }
-    let active = true;
-    void analytics
-      .getSubjectAnalytics(subjectId)
-      .then((res) => {
-        if (active) {
-          setDetail(res);
-          setErrorMsg(null);
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setErrorMsg(
-            err instanceof ClientGatewayError ? err.message : 'Failed to load analytical dataset.',
-          );
-        }
-      });
-    return () => {
-      active = false;
-    };
+    setLoadingDetail(true);
+    setErrorMsg(null);
+    try {
+      const res = await analytics.getSubjectAnalytics(subjectId);
+      setDetail(res);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ClientGatewayError ? err.message : 'Failed to load analytical dataset.',
+      );
+    } finally {
+      setLoadingDetail(false);
+    }
   }, [user, subjectId, analytics]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadAnalytics();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadAnalytics]);
 
   const handleRecompute = async () => {
     if (!subjectId) {
       return;
     }
-    setLoading(true);
+    setRecomputing(true);
     setErrorMsg(null);
     try {
       const recomputed = await analytics.recomputeSubjectAnalytics(subjectId);
@@ -81,7 +108,7 @@ export default function HistoricalAnalyticsView() {
     } catch (err) {
       setErrorMsg(err instanceof ClientGatewayError ? err.message : 'Recomputation failed.');
     } finally {
-      setLoading(false);
+      setRecomputing(false);
     }
   };
 
@@ -114,20 +141,26 @@ export default function HistoricalAnalyticsView() {
               aria-label="Subject for historical analytics"
               value={subjectId}
               onChange={(e) => setSubjectId(e.target.value)}
+              disabled={subjects.length === 0}
             >
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.code} — {s.name}
-                </option>
-              ))}
+              {subjects.length === 0 ? (
+                <option value="">No subjects</option>
+              ) : (
+                subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code} — {s.name}
+                  </option>
+                ))
+              )}
             </Select>
           </div>
           {can(Permission.ANALYTICS_COMPUTE) ? (
             <Button
               variant="secondary"
               size="sm"
+              loading={recomputing}
               onClick={() => void handleRecompute()}
-              disabled={loading || !subjectId}
+              disabled={recomputing || !subjectId}
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               Recompute dataset
@@ -136,14 +169,36 @@ export default function HistoricalAnalyticsView() {
         </div>
       </div>
 
-      {errorMsg ? <InlineAlert tone="error" message={errorMsg} /> : null}
+      {errorMsg ? (
+        <InlineAlert
+          tone="error"
+          message={errorMsg}
+          action={
+            subjectId ? (
+              <Button variant="secondary" size="sm" onClick={() => void loadAnalytics()}>
+                Retry
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
 
-      {!detail ? (
-        <SkeletonRows rows={6} columns={5} />
+      {loadingSubjects || loadingDetail ? (
+        <SkeletonRows rows={6} columns={5} label="Loading historical analytics..." />
+      ) : subjects.length === 0 ? (
+        <EmptyState
+          title="No subjects available"
+          description="Register subjects before inspecting historical UTME topic distributions."
+        />
+      ) : !detail ? (
+        <EmptyState
+          title="No historical dataset available"
+          description="Select a subject or recompute its dataset to view multi-year topic distributions."
+        />
       ) : (
         <>
           {/* Traceability Metadata Grid */}
-          <div className="grid gap-4 rounded-[var(--radius-surface)] border border-rule bg-surface p-5 sm:grid-cols-4">
+          <div className="grid gap-4 rounded-[var(--radius-surface)] border border-rule bg-surface p-5 shadow-[var(--shadow-surface)] sm:grid-cols-4">
             <div>
               <p className="text-xs text-muted">Dataset Version</p>
               <p className="mt-1 font-mono text-xs font-semibold text-ink">
@@ -180,16 +235,28 @@ export default function HistoricalAnalyticsView() {
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-[var(--radius-surface)] border border-rule bg-surface">
+          <div className="overflow-x-auto rounded-[var(--radius-surface)] border border-rule bg-surface shadow-[var(--shadow-surface)]">
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-rule bg-surface-subtle text-xs text-ink-secondary">
-                  <th className="px-4 py-3 font-medium">Topic</th>
-                  <th className="px-4 py-3 font-medium">Share</th>
-                  <th className="px-4 py-3 font-medium">Mean / Observed Yr</th>
-                  <th className="px-4 py-3 font-medium">Slope</th>
-                  <th className="px-4 py-3 font-medium">Difficulty (E / M / H)</th>
-                  <th className="px-4 py-3 font-medium">Last Seen</th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Topic
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Share
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Mean / Observed Yr
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Slope
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Difficulty (E / M / H)
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Last Seen
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-rule">

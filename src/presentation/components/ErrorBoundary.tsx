@@ -52,11 +52,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
       return (
         <main className="min-h-screen bg-canvas px-6 py-24 text-ink">
-          <div className="mx-auto max-w-lg border-t-2 border-forest pt-8">
-            <p className="font-mono text-xs uppercase tracking-widest text-muted">
-              Application Recovery
-            </p>
-            <h1 className="mt-3 font-serif text-3xl font-medium tracking-tight text-ink">
+          <div className="mx-auto max-w-lg border-t-2 border-accent pt-8">
+            <p className="font-mono text-xs font-medium text-muted">Application Recovery</p>
+            <h1 className="mt-3 font-display text-3xl font-semibold tracking-tight text-ink">
               Something interrupted this view
             </h1>
             <p className="mt-4 text-sm leading-relaxed text-muted">{this.state.message}</p>
@@ -64,14 +62,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               <button
                 type="button"
                 onClick={this.handleReset}
-                className="bg-forest px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-forest-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest"
+                className="rounded-[var(--radius-control)] bg-accent px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
                 Try again
               </button>
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="border border-rule px-5 py-2.5 text-sm font-medium text-ink transition-colors hover:border-ink"
+                className="rounded-[var(--radius-control)] border border-rule-strong bg-surface px-5 py-2.5 text-sm font-medium text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
                 Reload page
               </button>
