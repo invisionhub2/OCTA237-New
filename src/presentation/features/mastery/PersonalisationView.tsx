@@ -15,7 +15,7 @@ import {
 import { useAuth } from '../auth/AuthContext.tsx';
 
 export default function PersonalisationView() {
-  const { workspaceGateway } = useBrowserServices();
+  const { curriculum, mastery } = useBrowserServices();
   const { user, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [subjectId, setSubjectId] = useState<string>('');
@@ -25,7 +25,7 @@ export default function PersonalisationView() {
 
   useEffect(() => {
     let active = true;
-    void workspaceGateway
+    void curriculum
       .listSubjects({ limit: 50 })
       .then((page) => {
         if (!active) {
@@ -42,14 +42,14 @@ export default function PersonalisationView() {
     return () => {
       active = false;
     };
-  }, [workspaceGateway]);
+  }, [curriculum]);
 
   useEffect(() => {
     if (!user || !subjectId) {
       return;
     }
     let active = true;
-    void workspaceGateway
+    void mastery
       .getStudentMastery(subjectId, strategy)
       .then((res) => {
         if (active) {
@@ -67,7 +67,7 @@ export default function PersonalisationView() {
     return () => {
       active = false;
     };
-  }, [user, subjectId, strategy, workspaceGateway]);
+  }, [user, subjectId, strategy, mastery]);
 
   if (!user) {
     return (

@@ -25,7 +25,7 @@ function formatTimer(seconds: number): string {
 }
 
 export default function PracticeCbtView() {
-  const { workspaceGateway, offlineStorage, offlineSync } = useBrowserServices();
+  const { curriculum, cbt, offlineStorage, offlineSync } = useBrowserServices();
   const { user, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
@@ -55,12 +55,12 @@ export default function PracticeCbtView() {
     try {
       const packs = await offlineStorage.listExamPacks();
       setOfflinePacks(packs);
-      const subjectPage = await workspaceGateway.listSubjects({ limit: 50 });
+      const subjectPage = await curriculum.listSubjects({ limit: 50 });
       setSubjects(subjectPage.items);
       if (user) {
         const [cfgs, hist] = await Promise.all([
-          workspaceGateway.listCbtConfigs(selectedSubjectId || undefined),
-          workspaceGateway.listCbtSessions(),
+          cbt.listCbtConfigs(selectedSubjectId || undefined),
+          cbt.listCbtSessions(),
         ]);
         setConfigs(cfgs);
         setSessions(hist);
@@ -74,11 +74,11 @@ export default function PracticeCbtView() {
     } finally {
       setLoading(false);
     }
-  }, [offlineStorage, selectedSubjectId, user, workspaceGateway]);
+  }, [offlineStorage, selectedSubjectId, user, curriculum, cbt]);
 
   useEffect(() => {
     let active = true;
-    void Promise.all([offlineStorage.listExamPacks(), workspaceGateway.listSubjects({ limit: 50 })])
+    void Promise.all([offlineStorage.listExamPacks(), curriculum.listSubjects({ limit: 50 })])
       .then(async ([packs, subjectPage]) => {
         if (!active) {
           return;
@@ -87,8 +87,8 @@ export default function PracticeCbtView() {
         setSubjects(subjectPage.items);
         if (user) {
           const [cfgs, hist] = await Promise.all([
-            workspaceGateway.listCbtConfigs(selectedSubjectId || undefined),
-            workspaceGateway.listCbtSessions(),
+            cbt.listCbtConfigs(selectedSubjectId || undefined),
+            cbt.listCbtSessions(),
           ]);
           if (active) {
             setConfigs(cfgs);
@@ -108,7 +108,7 @@ export default function PracticeCbtView() {
     return () => {
       active = false;
     };
-  }, [offlineStorage, selectedSubjectId, user, workspaceGateway]);
+  }, [offlineStorage, selectedSubjectId, user, curriculum, cbt]);
 
   useEffect(() => {
     if (activeDetail?.session.status === 'IN_PROGRESS') {
@@ -130,7 +130,7 @@ export default function PracticeCbtView() {
       setRemainingSeconds(left);
       if (left === 0 && navigator.onLine) {
         window.clearInterval(timer);
-        void workspaceGateway
+        void cbt
           .submitCbtSession(activeDetail.session.id)
           .then((graded) => {
             setActiveDetail(graded);
@@ -143,7 +143,7 @@ export default function PracticeCbtView() {
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [activeDetail, loadLobby, workspaceGateway]);
+  }, [activeDetail, loadLobby, cbt]);
 
   const handleStartExam = async (configId: string) => {
     if (!user) {
@@ -153,7 +153,7 @@ export default function PracticeCbtView() {
     setErrorMsg(null);
     setLoading(true);
     try {
-      const detail = await workspaceGateway.startCbtSession({ configId, clientMode: 'online' });
+      const detail = await cbt.startCbtSession({ configId, clientMode: 'online' });
       setActiveDetail(detail);
       setActivePackSession(null);
       setCurrentIdx(0);
@@ -176,7 +176,7 @@ export default function PracticeCbtView() {
     setErrorMsg(null);
     setLoading(true);
     try {
-      const detail = await workspaceGateway.getCbtSession(sessionId);
+      const detail = await cbt.getCbtSession(sessionId);
       setActiveDetail(detail);
       setActivePackSession(null);
       setCurrentIdx(0);
@@ -234,7 +234,7 @@ export default function PracticeCbtView() {
 
     try {
       setSavingMsg('Autosaving...');
-      const res = await workspaceGateway.saveCbtAnswer(activeDetail.session.id, {
+      const res = await cbt.saveCbtAnswer(activeDetail.session.id, {
         questionId,
         selectedOption,
         isFlagged,
@@ -246,7 +246,7 @@ export default function PracticeCbtView() {
     } catch (err) {
       if (err instanceof ClientGatewayError) {
         setErrorMsg(err.message);
-        const refreshed = await workspaceGateway.getCbtSession(activeDetail.session.id);
+        const refreshed = await cbt.getCbtSession(activeDetail.session.id);
         setActiveDetail(refreshed);
       } else {
         await offlineSync.enqueueOperation({
@@ -287,7 +287,7 @@ export default function PracticeCbtView() {
         setSavingMsg('Submission queued in offline outbox — will grade upon reconnect.');
         return;
       }
-      const graded = await workspaceGateway.submitCbtSession(activeDetail.session.id);
+      const graded = await cbt.submitCbtSession(activeDetail.session.id);
       setActiveDetail(graded);
       setSavingMsg(null);
       void loadLobby();

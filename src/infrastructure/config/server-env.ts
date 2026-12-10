@@ -66,7 +66,7 @@ function validatePostgresUrl(rawUrl: string): string {
  * Production and staging require a valid PostgreSQL DATABASE_URL; silent in-memory fallback
  * is strictly restricted to development and test environments.
  */
-export function parseServerConfig(source: ServerRawEnvSource): ServerRuntimeConfig {
+export function parseServerConfig(source: ServerRawEnvSource = process.env): ServerRuntimeConfig {
   const rawEnv = readTrimmed(source, 'NODE_ENV') ?? ServerEnvironment.DEVELOPMENT;
   if (!ALLOWED_SERVER_ENVIRONMENTS.has(rawEnv)) {
     throw new ConfigurationError(

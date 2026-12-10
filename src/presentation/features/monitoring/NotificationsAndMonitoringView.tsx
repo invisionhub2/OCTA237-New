@@ -13,7 +13,7 @@ import { useAuth } from '../auth/AuthContext.tsx';
 type MonitoringTab = 'inbox' | 'telemetry';
 
 export default function NotificationsAndMonitoringView() {
-  const { workspaceGateway } = useBrowserServices();
+  const { notifications: notificationGateway, monitoring } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const canReadInbox = can(Permission.NOTIFICATION_READ);
   const canReadTelemetry = can(Permission.MONITORING_READ);
@@ -39,8 +39,8 @@ export default function NotificationsAndMonitoringView() {
     setError(null);
     try {
       const [inboxData, telemetryData] = await Promise.all([
-        workspaceGateway.listNotifications(),
-        canReadTelemetry ? workspaceGateway.getMonitoringSnapshot() : Promise.resolve(null),
+        notificationGateway.listNotifications(),
+        canReadTelemetry ? monitoring.getMonitoringSnapshot() : Promise.resolve(null),
       ]);
       setNotifications(inboxData.items);
       setUnreadCount(inboxData.unreadCount);
@@ -54,7 +54,7 @@ export default function NotificationsAndMonitoringView() {
     } finally {
       setLoading(false);
     }
-  }, [canReadInbox, canReadTelemetry, workspaceGateway]);
+  }, [canReadInbox, canReadTelemetry, monitoring, notificationGateway]);
 
   useEffect(() => {
     let active = true;
@@ -67,8 +67,8 @@ export default function NotificationsAndMonitoringView() {
       }
       try {
         const [inboxData, telemetryData] = await Promise.all([
-          workspaceGateway.listNotifications(),
-          canReadTelemetry ? workspaceGateway.getMonitoringSnapshot() : Promise.resolve(null),
+          notificationGateway.listNotifications(),
+          canReadTelemetry ? monitoring.getMonitoringSnapshot() : Promise.resolve(null),
         ]);
         if (!active) {
           return;
@@ -96,14 +96,14 @@ export default function NotificationsAndMonitoringView() {
     return () => {
       active = false;
     };
-  }, [canReadInbox, canReadTelemetry, workspaceGateway]);
+  }, [canReadInbox, canReadTelemetry, monitoring, notificationGateway]);
 
   const handleMarkRead = async (notificationId: string) => {
     setBusyAction(notificationId);
     setError(null);
     setNotice(null);
     try {
-      const updated = await workspaceGateway.markNotificationRead(notificationId);
+      const updated = await notificationGateway.markNotificationRead(notificationId);
       setNotifications((prev) => prev.map((item) => (item.id === notificationId ? updated : item)));
       setUnreadCount((prev) => Math.max(0, prev - 1));
     } catch (err) {
@@ -120,7 +120,7 @@ export default function NotificationsAndMonitoringView() {
     setError(null);
     setNotice(null);
     try {
-      const outcome = await workspaceGateway.flushNotificationOutbox();
+      const outcome = await notificationGateway.flushNotificationOutbox();
       setNotice(
         `Flushed ${outcome.processedCount} outbox event(s); ${outcome.pendingRemaining} remaining.`,
       );
@@ -137,7 +137,7 @@ export default function NotificationsAndMonitoringView() {
     setError(null);
     setNotice(null);
     try {
-      const outcome = await workspaceGateway.retryNotificationDeadLetter(deadLetterId);
+      const outcome = await notificationGateway.retryNotificationDeadLetter(deadLetterId);
       setNotice(
         outcome.requeued
           ? 'Dead-letter notification re-queued for asynchronous delivery.'

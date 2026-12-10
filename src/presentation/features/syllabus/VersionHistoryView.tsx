@@ -32,7 +32,7 @@ export default function VersionHistoryView({
   selectedSubjectId,
   onInspectVersion,
 }: VersionHistoryViewProps) {
-  const { workspaceGateway } = useBrowserServices();
+  const { curriculum } = useBrowserServices();
   const { user } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [subjectId, setSubjectId] = useState<string>(selectedSubjectId ?? '');
@@ -43,7 +43,7 @@ export default function VersionHistoryView({
   useEffect(() => {
     void (async () => {
       try {
-        const page = await workspaceGateway.listSubjects({ limit: 100 });
+        const page = await curriculum.listSubjects({ limit: 100 });
         setSubjects(page.items);
         if (!subjectId && page.items[0]) {
           setSubjectId(page.items[0].id);
@@ -53,14 +53,14 @@ export default function VersionHistoryView({
         setLoading(false);
       }
     })();
-  }, [workspaceGateway, subjectId, user?.id]);
+  }, [curriculum, subjectId, user?.id]);
 
   useEffect(() => {
     if (!subjectId) {
       return;
     }
     let active = true;
-    void workspaceGateway
+    void curriculum
       .listSubjectVersions(subjectId)
       .then((resp) => {
         if (active) {
@@ -83,7 +83,7 @@ export default function VersionHistoryView({
     return () => {
       active = false;
     };
-  }, [workspaceGateway, subjectId, user?.id]);
+  }, [curriculum, subjectId, user?.id]);
 
   return (
     <div className="space-y-6">

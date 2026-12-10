@@ -24,7 +24,7 @@ function formatNaira(kobo: number): string {
 }
 
 export default function BillingView() {
-  const { workspaceGateway, offlineStorage } = useBrowserServices();
+  const { billing, offlineStorage } = useBrowserServices();
   const { user, openAuthModal } = useAuth();
   const [plans, setPlans] = useState<readonly SubscriptionPlan[]>([]);
   const [subscription, setSubscription] = useState<SubscriptionRecord | null>(null);
@@ -40,11 +40,11 @@ export default function BillingView() {
     setLoading(true);
     try {
       if (!user) {
-        const publicPlans = await workspaceGateway.listBillingPlans();
+        const publicPlans = await billing.listBillingPlans();
         setPlans(publicPlans);
         return;
       }
-      const overview = await workspaceGateway.getBillingOverview();
+      const overview = await billing.getBillingOverview();
       setPlans(overview.plans);
       setSubscription(overview.subscription);
       setEntitlements(overview.entitlements);
@@ -57,16 +57,16 @@ export default function BillingView() {
     } finally {
       setLoading(false);
     }
-  }, [offlineStorage, user, workspaceGateway]);
+  }, [offlineStorage, user, billing]);
 
   useEffect(() => {
     let active = true;
     const req = user
-      ? workspaceGateway.getBillingOverview().then(async (overview) => {
+      ? billing.getBillingOverview().then(async (overview) => {
           await offlineStorage.saveEntitlementSnapshot(overview.entitlements);
           return { mode: 'auth' as const, overview };
         })
-      : workspaceGateway.listBillingPlans().then((publicPlans) => ({
+      : billing.listBillingPlans().then((publicPlans) => ({
           mode: 'public' as const,
           publicPlans,
         }));
@@ -96,7 +96,7 @@ export default function BillingView() {
     return () => {
       active = false;
     };
-  }, [offlineStorage, user, workspaceGateway]);
+  }, [offlineStorage, user, billing]);
 
   const handleCheckout = async (planCode: Exclude<PlanCode, 'free'>) => {
     if (!user) {
@@ -107,7 +107,7 @@ export default function BillingView() {
     setStatusMsg(null);
     setLoading(true);
     try {
-      const res = await workspaceGateway.initializeCheckout({
+      const res = await billing.initializeCheckout({
         planCode,
         provider,
         idempotencyKey: crypto.randomUUID(),
@@ -131,7 +131,7 @@ export default function BillingView() {
     setStatusMsg(null);
     setLoading(true);
     try {
-      const outcome = await workspaceGateway.confirmSandboxWebhook({
+      const outcome = await billing.confirmSandboxWebhook({
         provider: tx.provider,
         providerReference: tx.providerReference,
       });
@@ -151,7 +151,7 @@ export default function BillingView() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      await workspaceGateway.cancelSubscription();
+      await billing.cancelSubscription();
       setStatusMsg('Subscription cancelled.');
       await loadBilling();
     } catch (err) {

@@ -23,7 +23,7 @@ function formatBytes(bytes: number | null): string {
 }
 
 export default function OfflineCenterView() {
-  const { workspaceGateway, offlineStorage, offlineSync } = useBrowserServices();
+  const { curriculum, cbt, offlineStorage, offlineSync } = useBrowserServices();
   const { user, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
@@ -72,7 +72,7 @@ export default function OfflineCenterView() {
         setEntitlement(cachedEnt);
       }
     });
-    void workspaceGateway
+    void curriculum
       .listSubjects({ limit: 50 })
       .then((page) => {
         if (!active) {
@@ -89,7 +89,7 @@ export default function OfflineCenterView() {
     return () => {
       active = false;
     };
-  }, [offlineStorage, user, workspaceGateway]);
+  }, [offlineStorage, user, curriculum]);
 
   const handleDownloadPack = async () => {
     if (!user) {
@@ -106,7 +106,7 @@ export default function OfflineCenterView() {
     try {
       const alreadyStoredForSubject = packs.some((p) => p.subjectId === subject.id);
       const countForQuota = alreadyStoredForSubject ? Math.max(0, packs.length - 1) : packs.length;
-      const exported = await workspaceGateway.downloadOfflinePack(subject.id, countForQuota);
+      const exported = await cbt.downloadOfflinePack(subject.id, countForQuota);
       await offlineStorage.saveExamPack({
         subjectId: subject.id,
         subjectCode: subject.code,

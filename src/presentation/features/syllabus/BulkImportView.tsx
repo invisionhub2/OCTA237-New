@@ -64,7 +64,7 @@ interface BulkImportViewProps {
 }
 
 export default function BulkImportView({ onOpenSyllabus }: BulkImportViewProps) {
-  const { workspaceGateway } = useBrowserServices();
+  const { curriculum } = useBrowserServices();
   const { can, openAuthModal, user } = useAuth();
   const canImport = can(Permission.SYLLABUS_IMPORT_BULK);
 
@@ -85,7 +85,7 @@ export default function BulkImportView({ onOpenSyllabus }: BulkImportViewProps) 
     }
     void (async () => {
       try {
-        const page = await workspaceGateway.listSubjects({ limit: 100 });
+        const page = await curriculum.listSubjects({ limit: 100 });
         const withDraft = page.items.filter((s) => s.hasDraft && s.draftVersionId !== null);
         setSubjectsWithDraft(withDraft);
         if (withDraft[0] && !selectedSubjectId) {
@@ -98,7 +98,7 @@ export default function BulkImportView({ onOpenSyllabus }: BulkImportViewProps) 
         });
       }
     })();
-  }, [workspaceGateway, canImport, selectedSubjectId, user?.id]);
+  }, [curriculum, canImport, selectedSubjectId, user?.id]);
 
   if (!canImport) {
     return (
@@ -121,7 +121,7 @@ export default function BulkImportView({ onOpenSyllabus }: BulkImportViewProps) 
     setError(null);
     setSuccess(null);
     try {
-      const result = await workspaceGateway.bulkImportTopics(targetSubject.draftVersionId, {
+      const result = await curriculum.bulkImportTopics(targetSubject.draftVersionId, {
         format,
         content,
         mode,

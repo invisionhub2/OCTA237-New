@@ -15,7 +15,7 @@ import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
 export default function AuditLogView() {
-  const { workspaceGateway } = useBrowserServices();
+  const { users } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const canReadAudit = can(Permission.AUDIT_READ);
 
@@ -38,7 +38,7 @@ export default function AuditLogView() {
       }
       setError(null);
       try {
-        const page = await workspaceGateway.listAuditLogs({
+        const page = await users.listAuditLogs({
           cursor,
           limit: 25,
           resourceType: resourceType || undefined,
@@ -53,7 +53,7 @@ export default function AuditLogView() {
         setLoading(false);
       }
     },
-    [workspaceGateway, canReadAudit, resourceType, actionSearch],
+    [users, canReadAudit, resourceType, actionSearch],
   );
 
   useEffect(() => {

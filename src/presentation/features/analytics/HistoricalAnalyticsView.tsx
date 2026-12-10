@@ -15,7 +15,7 @@ import {
 import { useAuth } from '../auth/AuthContext.tsx';
 
 export default function HistoricalAnalyticsView() {
-  const { workspaceGateway } = useBrowserServices();
+  const { curriculum, analytics } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [subjectId, setSubjectId] = useState<string>('');
@@ -25,7 +25,7 @@ export default function HistoricalAnalyticsView() {
 
   useEffect(() => {
     let active = true;
-    void workspaceGateway
+    void curriculum
       .listSubjects({ limit: 50 })
       .then((page) => {
         if (!active) {
@@ -42,14 +42,14 @@ export default function HistoricalAnalyticsView() {
     return () => {
       active = false;
     };
-  }, [workspaceGateway]);
+  }, [curriculum]);
 
   useEffect(() => {
     if (!user || !subjectId) {
       return;
     }
     let active = true;
-    void workspaceGateway
+    void analytics
       .getSubjectAnalytics(subjectId)
       .then((res) => {
         if (active) {
@@ -67,7 +67,7 @@ export default function HistoricalAnalyticsView() {
     return () => {
       active = false;
     };
-  }, [user, subjectId, workspaceGateway]);
+  }, [user, subjectId, analytics]);
 
   const handleRecompute = async () => {
     if (!subjectId) {
@@ -76,7 +76,7 @@ export default function HistoricalAnalyticsView() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const recomputed = await workspaceGateway.recomputeSubjectAnalytics(subjectId);
+      const recomputed = await analytics.recomputeSubjectAnalytics(subjectId);
       setDetail(recomputed);
     } catch (err) {
       setErrorMsg(err instanceof ClientGatewayError ? err.message : 'Recomputation failed.');

@@ -157,24 +157,15 @@ export interface BrowserAuthGateway {
   }>;
 }
 
-export interface BrowserOfflineStorePort {
-  saveExamPack(pack: OfflineExamPack): Promise<void>;
-  listExamPacks(): Promise<readonly OfflineExamPack[]>;
-  removeExamPack(subjectId: string): Promise<void>;
-  enqueueOutbox(entry: OutboxQueueEntry): Promise<void>;
-  listOutbox(): Promise<readonly OutboxQueueEntry[]>;
-  removeOutboxOp(operationId: string): Promise<void>;
-  saveEntitlementSnapshot(snapshot: EntitlementSnapshot): Promise<void>;
-  getEntitlementSnapshot(userId: string): Promise<EntitlementSnapshot | null>;
-  getStorageHealth(): Promise<StorageHealthInfo>;
+export interface BrowserAuthUseCases {
+  getBootstrapStatus(): Promise<{ readonly needsAdminBootstrap: boolean }>;
+  login(email: string, password: string): Promise<SessionAuthResult>;
+  register(fullName: string, email: string, password: string): Promise<SessionAuthResult>;
+  bootstrapAdmin(fullName: string, email: string, password: string): Promise<SessionAuthResult>;
+  logout(): Promise<void>;
 }
 
-export interface BrowserOfflineSyncPort {
-  enqueueOperation(operation: OfflineOutboxOperation): Promise<void>;
-  flushOutbox(): Promise<SyncFlushSummary>;
-}
-
-export interface BrowserWorkspaceGateway {
+export interface BrowserUserGateway {
   listUsers(params: {
     cursor?: string;
     limit?: number;
@@ -195,7 +186,9 @@ export interface BrowserWorkspaceGateway {
     resourceType?: string;
     action?: string;
   }): Promise<CursorPage<AuditLogRecord>>;
+}
 
+export interface BrowserCurriculumGateway {
   getOverview(): Promise<{
     readonly versionCounts: Readonly<Record<SyllabusVersionStatus, number>>;
     readonly questionCounts: Readonly<Record<QuestionVersionStatus, number>>;
@@ -223,7 +216,6 @@ export interface BrowserWorkspaceGateway {
       expectedLockVersion: number;
     },
   ): Promise<Subject>;
-
   listSubjectVersions(
     subjectId: string,
   ): Promise<{ readonly subject: Subject; readonly versions: readonly SyllabusVersion[] }>;
@@ -268,7 +260,9 @@ export interface BrowserWorkspaceGateway {
     body: { format: ImportFormat; content: string; mode: 'replace' | 'append' },
   ): Promise<{ readonly importedCount: number; readonly totalWeightPercent: number }>;
   publishVersion(versionId: string, expectedLockVersion: number): Promise<SyllabusVersion>;
+}
 
+export interface BrowserQuestionGateway {
   listQuestions(params: {
     cursor?: string;
     limit?: number;
@@ -309,16 +303,18 @@ export interface BrowserWorkspaceGateway {
       topicId?: string | null;
       difficulty?: QuestionDifficulty;
       versionLabel?: string;
-      sourceBlocks: readonly ContentBlock[];
-      stemBlocks: readonly ContentBlock[];
-      options: readonly QuestionOption[];
-      correctOption: OptionKey;
-      explanationBlocks: readonly ContentBlock[];
+      sourceBlocks?: readonly ContentBlock[];
+      stemBlocks?: readonly ContentBlock[];
+      options?: readonly QuestionOption[];
+      correctOption?: OptionKey;
+      explanationBlocks?: readonly ContentBlock[];
       expectedLockVersion: number;
     },
   ): Promise<QuestionVersion>;
   publishQuestionVersion(versionId: string, expectedLockVersion: number): Promise<QuestionVersion>;
+}
 
+export interface BrowserExtractionGateway {
   listExtractionJobs(params: {
     cursor?: string;
     limit?: number;
@@ -366,7 +362,9 @@ export interface BrowserWorkspaceGateway {
     readonly segment: ExtractionSegmentRecord;
     readonly question: QuestionWithActiveVersion;
   }>;
+}
 
+export interface BrowserMediaGateway {
   listMediaAssets(params: {
     cursor?: string;
     limit?: number;
@@ -384,7 +382,9 @@ export interface BrowserWorkspaceGateway {
     readonly reused: boolean;
   }>;
   deleteMediaAsset(assetId: string): Promise<void>;
+}
 
+export interface BrowserCbtGateway {
   listCbtConfigs(subjectId?: string): Promise<readonly ExamConfig[]>;
   listCbtSessions(): Promise<readonly ExamSession[]>;
   startCbtSession(body: {
@@ -419,10 +419,14 @@ export interface BrowserWorkspaceGateway {
     readonly entitlementExpiresAt: string;
     readonly questions: readonly OfflineExamPackQuestion[];
   }>;
+}
 
+export interface BrowserAnalyticsGateway {
   getSubjectAnalytics(subjectId: string): Promise<AnalyticsDatasetDetail>;
   recomputeSubjectAnalytics(subjectId: string): Promise<AnalyticsDatasetDetail>;
+}
 
+export interface BrowserPredictionGateway {
   getSubjectPredictions(subjectId: string): Promise<{
     readonly latest: PredictionRunDetail;
     readonly history: readonly PredictionRun[];
@@ -433,12 +437,16 @@ export interface BrowserWorkspaceGateway {
     targetExamYear?: number;
     randomSeed?: number;
   }): Promise<PredictionRunDetail>;
+}
 
+export interface BrowserMasteryGateway {
   getStudentMastery(
     subjectId: string,
     strategy?: MasteryStrategyKey,
   ): Promise<StudentMasteryOverview>;
+}
 
+export interface BrowserBillingGateway {
   listBillingPlans(): Promise<readonly SubscriptionPlan[]>;
   getBillingOverview(): Promise<{
     readonly plans: readonly SubscriptionPlan[];
@@ -459,18 +467,38 @@ export interface BrowserWorkspaceGateway {
     providerReference: string;
   }): Promise<{ readonly status: string; readonly subscriptionId: string | null }>;
   cancelSubscription(): Promise<SubscriptionRecord>;
+}
 
+export interface BrowserOfflineStorePort {
+  saveExamPack(pack: OfflineExamPack): Promise<void>;
+  listExamPacks(): Promise<readonly OfflineExamPack[]>;
+  removeExamPack(subjectId: string): Promise<void>;
+  enqueueOutbox(entry: OutboxQueueEntry): Promise<void>;
+  listOutbox(): Promise<readonly OutboxQueueEntry[]>;
+  removeOutboxOp(operationId: string): Promise<void>;
+  saveEntitlementSnapshot(snapshot: EntitlementSnapshot): Promise<void>;
+  getEntitlementSnapshot(userId: string): Promise<EntitlementSnapshot | null>;
+  getStorageHealth(): Promise<StorageHealthInfo>;
+}
+
+export interface BrowserOfflineSyncGateway {
   syncOfflineBatch(operations: readonly OfflineOutboxOperation[]): Promise<{
     readonly outcomes: readonly SyncOperationOutcome[];
     readonly serverEntitlements: EntitlementSnapshot;
   }>;
+}
 
+export interface BrowserOfflineSyncPort {
+  enqueueOperation(operation: OfflineOutboxOperation): Promise<void>;
+  flushOutbox(): Promise<SyncFlushSummary>;
+}
+
+export interface BrowserNotificationGateway {
   listNotifications(): Promise<{
     readonly items: readonly NotificationRecord[];
     readonly unreadCount: number;
   }>;
   markNotificationRead(notificationId: string): Promise<NotificationRecord>;
-  getMonitoringSnapshot(): Promise<MonitoringSnapshot>;
   flushNotificationOutbox(): Promise<{
     readonly processedCount: number;
     readonly pendingRemaining: number;
@@ -478,18 +506,25 @@ export interface BrowserWorkspaceGateway {
   retryNotificationDeadLetter(deadLetterId: string): Promise<{ readonly requeued: boolean }>;
 }
 
-export interface BrowserAuthUseCases {
-  getBootstrapStatus(): Promise<{ readonly needsAdminBootstrap: boolean }>;
-  login(email: string, password: string): Promise<SessionAuthResult>;
-  register(fullName: string, email: string, password: string): Promise<SessionAuthResult>;
-  bootstrapAdmin(fullName: string, email: string, password: string): Promise<SessionAuthResult>;
-  logout(): Promise<void>;
+export interface BrowserMonitoringGateway {
+  getMonitoringSnapshot(): Promise<MonitoringSnapshot>;
 }
 
 export interface BrowserAppDependencies {
   readonly logger: Logger;
   readonly auth: BrowserAuthUseCases;
-  readonly workspaceGateway: BrowserWorkspaceGateway;
+  readonly users: BrowserUserGateway;
+  readonly curriculum: BrowserCurriculumGateway;
+  readonly questions: BrowserQuestionGateway;
+  readonly extraction: BrowserExtractionGateway;
+  readonly media: BrowserMediaGateway;
+  readonly cbt: BrowserCbtGateway;
+  readonly analytics: BrowserAnalyticsGateway;
+  readonly predictions: BrowserPredictionGateway;
+  readonly mastery: BrowserMasteryGateway;
+  readonly billing: BrowserBillingGateway;
   readonly offlineStorage: BrowserOfflineStorePort;
   readonly offlineSync: BrowserOfflineSyncPort;
+  readonly notifications: BrowserNotificationGateway;
+  readonly monitoring: BrowserMonitoringGateway;
 }

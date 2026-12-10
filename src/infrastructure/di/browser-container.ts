@@ -22,8 +22,19 @@ export function createBrowserContainer(): BrowserAppDependencies {
   return {
     logger,
     auth,
-    workspaceGateway: apiClient,
+    users: apiClient,
+    curriculum: apiClient,
+    questions: apiClient,
+    extraction: apiClient,
+    media: apiClient,
+    cbt: apiClient,
+    analytics: apiClient,
+    predictions: apiClient,
+    mastery: apiClient,
+    billing: apiClient,
     offlineStorage: offlineDb,
     offlineSync: offlineSyncAdapter,
+    notifications: apiClient,
+    monitoring: apiClient,
   };
 }

@@ -22,7 +22,7 @@ const STRATEGY_LABELS: Readonly<Record<PredictionStrategyKey, string>> = {
 };
 
 export default function PredictionEngineView() {
-  const { workspaceGateway } = useBrowserServices();
+  const { curriculum, predictions } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const [subjects, setSubjects] = useState<readonly SubjectWithVersionSummary[]>([]);
   const [subjectId, setSubjectId] = useState<string>('');
@@ -36,7 +36,7 @@ export default function PredictionEngineView() {
 
   useEffect(() => {
     let active = true;
-    void workspaceGateway
+    void curriculum
       .listSubjects({ limit: 50 })
       .then((page) => {
         if (!active) {
@@ -53,14 +53,14 @@ export default function PredictionEngineView() {
     return () => {
       active = false;
     };
-  }, [workspaceGateway]);
+  }, [curriculum]);
 
   useEffect(() => {
     if (!user || !subjectId) {
       return;
     }
     let active = true;
-    void workspaceGateway
+    void predictions
       .getSubjectPredictions(subjectId)
       .then((res) => {
         if (active) {
@@ -79,7 +79,7 @@ export default function PredictionEngineView() {
     return () => {
       active = false;
     };
-  }, [user, subjectId, workspaceGateway]);
+  }, [user, subjectId, predictions]);
 
   const handleRunModel = async () => {
     if (!subjectId) {
@@ -88,14 +88,14 @@ export default function PredictionEngineView() {
     setRunning(true);
     setErrorMsg(null);
     try {
-      const result = await workspaceGateway.runPredictionModel({
+      const result = await predictions.runPredictionModel({
         subjectId,
         strategyKey,
         targetExamYear: 2026,
         randomSeed: 42,
       });
       setLatest(result);
-      const refreshed = await workspaceGateway.getSubjectPredictions(subjectId);
+      const refreshed = await predictions.getSubjectPredictions(subjectId);
       setHistory(refreshed.history);
     } catch (err) {
       setErrorMsg(

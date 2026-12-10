@@ -2,7 +2,19 @@ import type { AuditLogRecord, PublicUser } from '../../application/ports/auth.re
 import {
   ClientGatewayError,
   type BrowserAuthGateway,
-  type BrowserWorkspaceGateway,
+  type BrowserUserGateway,
+  type BrowserCurriculumGateway,
+  type BrowserQuestionGateway,
+  type BrowserExtractionGateway,
+  type BrowserMediaGateway,
+  type BrowserCbtGateway,
+  type BrowserAnalyticsGateway,
+  type BrowserPredictionGateway,
+  type BrowserMasteryGateway,
+  type BrowserBillingGateway,
+  type BrowserNotificationGateway,
+  type BrowserMonitoringGateway,
+  type BrowserOfflineSyncGateway,
 } from '../../application/ports/browser-workspace.port.ts';
 import type { DeadLetterJobRecord } from '../../application/ports/job-queue.port.ts';
 import type {
@@ -152,7 +164,20 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
   return qs ? `?${qs}` : '';
 }
 
-export const apiClient: BrowserAuthGateway & BrowserWorkspaceGateway = {
+export const apiClient: BrowserAuthGateway &
+  BrowserUserGateway &
+  BrowserCurriculumGateway &
+  BrowserQuestionGateway &
+  BrowserExtractionGateway &
+  BrowserMediaGateway &
+  BrowserCbtGateway &
+  BrowserAnalyticsGateway &
+  BrowserPredictionGateway &
+  BrowserMasteryGateway &
+  BrowserBillingGateway &
+  BrowserOfflineSyncGateway &
+  BrowserNotificationGateway &
+  BrowserMonitoringGateway = {
   // Token holder (strictly in-memory)
   setBearerToken: setAuthToken,
   getBearerToken: getAuthToken,

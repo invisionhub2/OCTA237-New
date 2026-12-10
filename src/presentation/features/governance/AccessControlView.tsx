@@ -15,7 +15,7 @@ import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 
 export default function AccessControlView() {
-  const { workspaceGateway } = useBrowserServices();
+  const { users: userGateway } = useBrowserServices();
   const { user, can, openAuthModal } = useAuth();
   const canReadUsers = can(Permission.USER_READ);
   const canManageRoles = can(Permission.USER_MANAGE_ROLES);
@@ -40,7 +40,7 @@ export default function AccessControlView() {
       }
       setError(null);
       try {
-        const page = await workspaceGateway.listUsers({
+        const page = await userGateway.listUsers({
           cursor,
           limit: 20,
           role: roleFilter ? (roleFilter as Role) : undefined,
@@ -55,7 +55,7 @@ export default function AccessControlView() {
         setLoading(false);
       }
     },
-    [workspaceGateway, canReadUsers, roleFilter, search],
+    [userGateway, canReadUsers, roleFilter, search],
   );
 
   useEffect(() => {
@@ -79,7 +79,7 @@ export default function AccessControlView() {
     setError(null);
     setFeedback(null);
     try {
-      const updated = await workspaceGateway.updateUserRole(target.id, {
+      const updated = await userGateway.updateUserRole(target.id, {
         role: nextRole,
         expectedLockVersion: target.lockVersion,
       });
@@ -94,7 +94,7 @@ export default function AccessControlView() {
     setError(null);
     setFeedback(null);
     try {
-      const updated = await workspaceGateway.updateUserStatus(target.id, {
+      const updated = await userGateway.updateUserStatus(target.id, {
         isActive: !target.isActive,
         expectedLockVersion: target.lockVersion,
       });

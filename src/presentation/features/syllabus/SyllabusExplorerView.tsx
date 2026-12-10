@@ -42,7 +42,7 @@ export default function SyllabusExplorerView({
   selectedVersionId,
   onSelectContext,
 }: SyllabusExplorerViewProps) {
-  const { workspaceGateway } = useBrowserServices();
+  const { curriculum } = useBrowserServices();
   const { can, user } = useAuth();
   const canEditDraft = can(Permission.SYLLABUS_WRITE_DRAFT);
   const canPublish = can(Permission.SYLLABUS_PUBLISH);
@@ -84,7 +84,7 @@ export default function SyllabusExplorerView({
     let active = true;
     void (async () => {
       try {
-        const page = await workspaceGateway.listSubjects({ limit: 100 });
+        const page = await curriculum.listSubjects({ limit: 100 });
         if (!active) {
           return;
         }
@@ -105,7 +105,7 @@ export default function SyllabusExplorerView({
     return () => {
       active = false;
     };
-  }, [workspaceGateway, selectedSubjectId, onSelectContext, user?.id]);
+  }, [curriculum, selectedSubjectId, onSelectContext, user?.id]);
 
   const loadVersionsAndTree = useCallback(async () => {
     if (!selectedSubjectId) {
@@ -115,7 +115,7 @@ export default function SyllabusExplorerView({
     setLoading(true);
     setError(null);
     try {
-      const versionResp = await workspaceGateway.listSubjectVersions(selectedSubjectId);
+      const versionResp = await curriculum.listSubjectVersions(selectedSubjectId);
       setVersions(versionResp.versions);
 
       const resolvedVersionId =
@@ -130,7 +130,7 @@ export default function SyllabusExplorerView({
       }
 
       if (resolvedVersionId) {
-        const tree = await workspaceGateway.getVersionTree(resolvedVersionId);
+        const tree = await curriculum.getVersionTree(resolvedVersionId);
         setTreeData(tree);
         setExpandedIds(new Set(tree.flatTopics.map((t) => t.id)));
         setActiveTopicId((prev) =>
@@ -146,7 +146,7 @@ export default function SyllabusExplorerView({
     } finally {
       setLoading(false);
     }
-  }, [workspaceGateway, selectedSubjectId, selectedVersionId, onSelectContext]);
+  }, [curriculum, selectedSubjectId, selectedVersionId, onSelectContext]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -213,7 +213,7 @@ export default function SyllabusExplorerView({
     setSubmitting(true);
     setError(null);
     try {
-      const created = await workspaceGateway.createDraftVersion(selectedSubjectId, {
+      const created = await curriculum.createDraftVersion(selectedSubjectId, {
         versionLabel: draftLabel.trim(),
         effectiveYear: Number(draftYear),
         changeSummary: draftSummary.trim(),
@@ -248,7 +248,7 @@ export default function SyllabusExplorerView({
 
     try {
       if (editingTopic) {
-        await workspaceGateway.updateTopic(editingTopic.id, {
+        await curriculum.updateTopic(editingTopic.id, {
           parentTopicId: topicParentId || null,
           title: topicTitle.trim(),
           description: topicDesc.trim(),
@@ -259,7 +259,7 @@ export default function SyllabusExplorerView({
         });
         setFeedback(`Updated topic ${editingTopic.topicCode}.`);
       } else {
-        const created = await workspaceGateway.createTopic(currentVersion.id, {
+        const created = await curriculum.createTopic(currentVersion.id, {
           parentTopicId: topicParentId || null,
           topicCode: topicCode.trim().toUpperCase(),
           title: topicTitle.trim(),
@@ -284,7 +284,7 @@ export default function SyllabusExplorerView({
   const handleDeleteTopic = async (topicId: string, code: string) => {
     setError(null);
     try {
-      await workspaceGateway.deleteTopic(topicId);
+      await curriculum.deleteTopic(topicId);
       setFeedback(`Removed topic ${code} and its subtopics.`);
       await loadVersionsAndTree();
     } catch (err) {
@@ -299,7 +299,7 @@ export default function SyllabusExplorerView({
     setSubmitting(true);
     setError(null);
     try {
-      const published = await workspaceGateway.publishVersion(
+      const published = await curriculum.publishVersion(
         currentVersion.id,
         currentVersion.lockVersion,
       );

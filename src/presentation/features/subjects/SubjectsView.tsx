@@ -46,7 +46,7 @@ export default function SubjectsView({
   onOpenCreate,
   onCloseCreate,
 }: SubjectsViewProps) {
-  const { workspaceGateway } = useBrowserServices();
+  const { curriculum } = useBrowserServices();
   const { can, user } = useAuth();
   const canWrite = can(Permission.SUBJECT_WRITE);
   const canArchive = can(Permission.SUBJECT_ARCHIVE);
@@ -96,14 +96,14 @@ export default function SubjectsView({
       setError(null);
       try {
         const [page, overview] = await Promise.all([
-          workspaceGateway.listSubjects({
+          curriculum.listSubjects({
             cursor,
             limit: 20,
             category: category === 'all' ? undefined : category,
             search: search.trim() || undefined,
             includeInactive: canWrite && includeInactive,
           }),
-          cursor ? Promise.resolve(null) : workspaceGateway.getOverview(),
+          cursor ? Promise.resolve(null) : curriculum.getOverview(),
         ]);
 
         setSubjects((prev) => (cursor ? [...prev, ...page.items] : page.items));
@@ -119,7 +119,7 @@ export default function SubjectsView({
         setLoadingMore(false);
       }
     },
-    [workspaceGateway, category, search, includeInactive, canWrite],
+    [curriculum, category, search, includeInactive, canWrite],
   );
 
   useEffect(() => {
@@ -134,7 +134,7 @@ export default function SubjectsView({
     setFormError(null);
     setSaving(true);
     try {
-      await workspaceGateway.createSubject({
+      await curriculum.createSubject({
         code: code.trim().toUpperCase(),
         name: name.trim(),
         category: newCategory,
@@ -155,7 +155,7 @@ export default function SubjectsView({
   const handleToggleActive = async (subject: SubjectWithVersionSummary) => {
     setError(null);
     try {
-      await workspaceGateway.updateSubject(subject.id, {
+      await curriculum.updateSubject(subject.id, {
         isActive: !subject.isActive,
         expectedLockVersion: subject.lockVersion,
       });
