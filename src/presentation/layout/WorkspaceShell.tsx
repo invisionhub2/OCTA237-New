@@ -101,9 +101,8 @@ function readBrowserLocation(): WorkspaceLocationState {
 }
 
 interface PendingNavigation {
-  readonly route: WorkspaceRoute;
-  readonly subjectId?: string | null;
-  readonly versionId?: string | null;
+  readonly target: WorkspaceLocationState;
+  readonly replaceHistoryOnConfirm: boolean;
 }
 
 export function WorkspaceShell() {
@@ -122,26 +121,42 @@ export function WorkspaceShell() {
   const selectedSubjectId = locationState.subjectId;
   const selectedVersionId = locationState.versionId;
 
-  useEffect(() => {
-    const handlePopState = () => {
-      setLocationState(readBrowserLocation());
-      setMobileMenuOpen(false);
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  const commitLocation = useCallback(
+    (nextLocation: WorkspaceLocationState, options?: { readonly replace?: boolean }) => {
+      const nextUrl =
+        nextLocation.kind === 'matched'
+          ? buildWorkspaceUrl(nextLocation.route, {
+              subjectId: nextLocation.subjectId,
+              versionId: nextLocation.versionId,
+            })
+          : (() => {
+              const params = new URLSearchParams();
+              if (nextLocation.subjectId) {
+                params.set('subjectId', nextLocation.subjectId);
+              }
+              if (nextLocation.versionId) {
+                params.set('versionId', nextLocation.versionId);
+              }
+              const query = params.toString();
+              return query ? `${nextLocation.requestedPath}?${query}` : nextLocation.requestedPath;
+            })();
 
-  useEffect(() => {
-    if (typeof document === 'undefined') {
-      return;
-    }
-    if (locationState.kind === 'not-found') {
-      document.title = 'Page Not Found — JAMB Examination Intelligence Platform';
-      return;
-    }
-    const def = getRouteDefinition(locationState.route);
-    document.title = `${def.label} — JAMB Examination Intelligence Platform`;
-  }, [locationState]);
+      if (typeof window !== 'undefined') {
+        const currentFull = `${window.location.pathname}${window.location.search}`;
+        if (currentFull !== nextUrl) {
+          if (options?.replace) {
+            window.history.replaceState(null, '', nextUrl);
+          } else {
+            window.history.pushState(null, '', nextUrl);
+          }
+        }
+      }
+
+      setLocationState(nextLocation);
+      setMobileMenuOpen(false);
+    },
+    [],
+  );
 
   const commitNavigation = useCallback(
     (
@@ -157,32 +172,67 @@ export function WorkspaceShell() {
       const nextVersionId =
         options && 'versionId' in options ? (options.versionId ?? null) : selectedVersionId;
 
-      const nextUrl = buildWorkspaceUrl(nextRoute, {
-        subjectId: nextSubjectId,
-        versionId: nextVersionId,
-      });
+      commitLocation(
+        {
+          kind: 'matched',
+          route: nextRoute,
+          subjectId: nextSubjectId,
+          versionId: nextVersionId,
+        },
+        { replace: options?.replace },
+      );
+    },
+    [selectedSubjectId, selectedVersionId, commitLocation],
+  );
 
-      if (typeof window !== 'undefined') {
-        const currentFull = `${window.location.pathname}${window.location.search}`;
-        if (currentFull !== nextUrl) {
-          if (options?.replace) {
-            window.history.replaceState(null, '', nextUrl);
-          } else {
-            window.history.pushState(null, '', nextUrl);
+  const shouldGuardCbtExit = useCallback(
+    (nextLocation: WorkspaceLocationState): boolean => {
+      if (!hasActiveCbtSession || currentRoute !== 'cbt') {
+        return false;
+      }
+      return nextLocation.kind !== 'matched' || nextLocation.route !== 'cbt';
+    },
+    [hasActiveCbtSession, currentRoute],
+  );
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const incoming = readBrowserLocation();
+      if (shouldGuardCbtExit(incoming)) {
+        const currentCommittedUrl = buildWorkspaceUrl('cbt', {
+          subjectId: selectedSubjectId,
+          versionId: selectedVersionId,
+        });
+        if (typeof window !== 'undefined') {
+          const browserNow = `${window.location.pathname}${window.location.search}`;
+          if (browserNow !== currentCommittedUrl) {
+            window.history.pushState(null, '', currentCommittedUrl);
           }
         }
+        setPendingNav({ target: incoming, replaceHistoryOnConfirm: true });
+        setMobileMenuOpen(false);
+        return;
       }
 
-      setLocationState({
-        kind: 'matched',
-        route: nextRoute,
-        subjectId: nextSubjectId,
-        versionId: nextVersionId,
-      });
+      setPendingNav(null);
+      setLocationState(incoming);
       setMobileMenuOpen(false);
-    },
-    [selectedSubjectId, selectedVersionId],
-  );
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [shouldGuardCbtExit, selectedSubjectId, selectedVersionId]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    if (locationState.kind === 'not-found') {
+      document.title = 'Page Not Found — JAMB Examination Intelligence Platform';
+      return;
+    }
+    const def = getRouteDefinition(locationState.route);
+    document.title = `${def.label} — JAMB Examination Intelligence Platform`;
+  }, [locationState]);
 
   const navigateTo = useCallback(
     (
@@ -193,18 +243,29 @@ export function WorkspaceShell() {
         readonly replace?: boolean;
       },
     ) => {
-      if (hasActiveCbtSession && currentRoute === 'cbt' && nextRoute !== 'cbt') {
+      const nextSubjectId =
+        options && 'subjectId' in options ? (options.subjectId ?? null) : selectedSubjectId;
+      const nextVersionId =
+        options && 'versionId' in options ? (options.versionId ?? null) : selectedVersionId;
+      const targetLocation: WorkspaceLocationState = {
+        kind: 'matched',
+        route: nextRoute,
+        subjectId: nextSubjectId,
+        versionId: nextVersionId,
+      };
+
+      if (shouldGuardCbtExit(targetLocation)) {
         setPendingNav({
-          route: nextRoute,
-          subjectId: options?.subjectId,
-          versionId: options?.versionId,
+          target: targetLocation,
+          replaceHistoryOnConfirm: Boolean(options?.replace),
         });
         setMobileMenuOpen(false);
         return;
       }
-      commitNavigation(nextRoute, options);
+
+      commitLocation(targetLocation, { replace: options?.replace });
     },
-    [hasActiveCbtSession, currentRoute, commitNavigation],
+    [selectedSubjectId, selectedVersionId, shouldGuardCbtExit, commitLocation],
   );
 
   const handleOpenSyllabus = useCallback(
@@ -503,14 +564,11 @@ export function WorkspaceShell() {
         confirmLabel="Leave simulation"
         cancelLabel="Stay in exam"
         onConfirm={() => {
-          const target = pendingNav;
+          const pending = pendingNav;
           setPendingNav(null);
           setHasActiveCbtSession(false);
-          if (target) {
-            commitNavigation(target.route, {
-              subjectId: target.subjectId,
-              versionId: target.versionId,
-            });
+          if (pending) {
+            commitLocation(pending.target, { replace: pending.replaceHistoryOnConfirm });
           }
         }}
         onClose={() => setPendingNav(null)}

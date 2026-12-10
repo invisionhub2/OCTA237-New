@@ -78,16 +78,21 @@ Examples:
 - `feat(errors): add typed AppError hierarchy and Result utilities`
 - `test(config): cover fail-fast client environment validation`
 
-## 6. Verification Commands
+## 6. Package Management & Verification Commands
+
+`npm` + `package-lock.json` is the authoritative package manager across CI (`.github/workflows/ci-cd.yml`) and Docker (`Dockerfile`). Never use `npm install --force` or `--legacy-peer-deps`, and always keep `package-lock.json` synchronized whenever `package.json` changes.
 
 Run before opening any pull request:
 
 ```bash
+npm ci                # Clean install from package-lock.json
+npm ls --depth=0      # Verify resolved dependency tree without peer/missing errors
 npm run typecheck     # TypeScript compiler validation (strict types + module resolution)
 npm run arch:check    # AST architecture allowlist & tsconfig boundary validation
 npm run lint          # ESLint (React Hooks, code hygiene, partial domain/app import globs)
 npm run format:check  # Prettier formatting verification
-npm run test          # Automated unit, AST regression, and integration tests (tsx --test)
-npm run build         # Production Vite bundle check
-npm run check         # Full automated verification gate (runs all of the above)
+npm run test          # Automated unit, AST regression, backend, and JSDOM UI/a11y tests
+npm run build         # Production Vite + Node server bundle check
+npm run check         # Full automated verification gate (runs typecheck..build)
+npm run test:browser  # Real Chromium axe-core (color-contrast enabled) + Back/Forward E2E (requires built dist/, playwright-core, and Chromium)
 ```

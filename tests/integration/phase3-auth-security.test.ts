@@ -32,7 +32,11 @@ describe('Phase 3 — Authentication, Authorisation, RBAC & Session Security Sui
   it('prevents concurrent duplicate admin bootstrap attempts via atomic repository lock', async () => {
     const container = createAppContainer({ NODE_ENV: 'test', DATABASE_URL: '' });
     try {
-      const meta = { ipAddress: '127.0.0.1', userAgent: 'test-agent', correlationId: 'corr-boot-01' };
+      const meta = {
+        ipAddress: '127.0.0.1',
+        userAgent: 'test-agent',
+        correlationId: 'corr-boot-01',
+      };
 
       // Fire concurrent bootstrap requests
       const results = await Promise.allSettled([
@@ -94,11 +98,19 @@ describe('Phase 3 — Authentication, Authorisation, RBAC & Session Security Sui
   it('handles failed login tracking and rejects unknown emails generically', async () => {
     const container = createAppContainer({ NODE_ENV: 'test', DATABASE_URL: '' });
     try {
-      const meta = { ipAddress: '127.0.0.1', userAgent: 'test-agent', correlationId: 'corr-login-01' };
+      const meta = {
+        ipAddress: '127.0.0.1',
+        userAgent: 'test-agent',
+        correlationId: 'corr-login-01',
+      };
 
       // Register test student
       await container.authService.register(
-        { email: 'student-login@jamb.edu.ng', fullName: 'Test Student', password: 'StudentPassword123!' },
+        {
+          email: 'student-login@jamb.edu.ng',
+          fullName: 'Test Student',
+          password: 'StudentPassword123!',
+        },
         meta,
       );
 

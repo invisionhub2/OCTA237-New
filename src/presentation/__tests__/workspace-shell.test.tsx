@@ -160,4 +160,159 @@ describe('URL Routing & WorkspaceShell Navigation', () => {
     assert.equal(menuButton.getAttribute('aria-expanded'), 'false');
     assert.equal(document.activeElement, menuButton);
   });
+
+  it('guards browser Back and Forward history navigation during an active CBT session without losing state', async () => {
+    const user = userEvent.setup();
+    resetDomLocation('/subjects');
+    const deps = createTestDependencies({ authenticatedRole: Role.STUDENT });
+
+    renderWithProviders(<WorkspaceShell />, deps);
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'UTME Subject Registry' }));
+    });
+
+    // Navigate to CBT and sign in as student
+    await user.click(screen.getByRole('link', { name: /Practice & CBT/i }));
+    await user.click(screen.getByRole('button', { name: 'Sign in to continue' }));
+    const authDialog = screen.getByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/^Email address/), 'adaeze@student.ng');
+    await user.type(within(authDialog).getByLabelText(/^Password/), 'SecurePass123!');
+    await user.click(within(authDialog).getByRole('button', { name: /^Sign in$/ }));
+
+    await waitFor(() => {
+      assert.ok(screen.getByText('UTME Mathematics Full Timed Mock'));
+    });
+
+    // Start active CBT simulation
+    await user.click(screen.getByRole('button', { name: 'Start simulation' }));
+    await waitFor(() => {
+      assert.ok(screen.getByText('MTH-2025-Q01'));
+    });
+    assert.equal(window.location.pathname, '/cbt');
+
+    // Select option B before attempting Back navigation
+    const optB = screen.getByRole('radio', { name: /B\.\s*32/i });
+    await user.click(optB);
+    assert.equal(optB.getAttribute('aria-checked'), 'true');
+
+    // 1. Trigger real browser Back navigation -> ConfirmDialog must block exit and keep /cbt URL
+    window.history.back();
+    await waitFor(() => {
+      assert.ok(screen.getByRole('alertdialog'));
+    });
+    assert.ok(screen.getByText('Leave active CBT simulation?'));
+    assert.equal(window.location.pathname, '/cbt');
+
+    // 2. Cancel ("Stay in exam") -> preserves active CBT session, selected answer, and /cbt URL
+    await user.click(screen.getByRole('button', { name: 'Stay in exam' }));
+    assert.equal(screen.queryByRole('alertdialog'), null);
+    assert.equal(window.location.pathname, '/cbt');
+    assert.ok(screen.getByText('MTH-2025-Q01'));
+    assert.equal(
+      screen.getByRole('radio', { name: /B\.\s*32/i }).getAttribute('aria-checked'),
+      'true',
+    );
+
+    // 3. Repeated Back after canceling must still prompt rather than silently escaping
+    window.history.back();
+    await waitFor(() => {
+      assert.ok(screen.getByRole('alertdialog'));
+    });
+    assert.equal(window.location.pathname, '/cbt');
+
+    // 4. Confirm ("Leave simulation") -> navigates cleanly to /subjects
+    await user.click(screen.getByRole('button', { name: 'Leave simulation' }));
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'UTME Subject Registry' }));
+    });
+    assert.equal(window.location.pathname, '/subjects');
+  });
+
+  it('guards browser Forward navigation during an active CBT session and supports multi-step history when inactive', async () => {
+    const user = userEvent.setup();
+    // Build a multi-step history stack: /subjects -> /cbt -> /syllabus, then Back to /cbt
+    resetDomLocation('/subjects');
+    const deps = createTestDependencies({ authenticatedRole: Role.STUDENT });
+
+    renderWithProviders(<WorkspaceShell />, deps);
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'UTME Subject Registry' }));
+    });
+
+    // Multi-step navigation without active CBT session: /subjects -> /syllabus -> /versions
+    await user.click(screen.getByRole('link', { name: 'Syllabus Tree' }));
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'Syllabus Tree Explorer' }));
+    });
+    await user.click(screen.getByRole('link', { name: 'Version History' }));
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'Syllabus Version History' }));
+    });
+
+    // Multi-step Back and Forward without active CBT works without confirmation dialogs
+    window.history.back();
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'Syllabus Tree Explorer' }));
+    });
+    assert.equal(screen.queryByRole('alertdialog'), null);
+
+    window.history.forward();
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'Syllabus Version History' }));
+    });
+    assert.equal(screen.queryByRole('alertdialog'), null);
+
+    // Navigate to CBT, then to /syllabus, then Back to /cbt so Forward points to /syllabus
+    await user.click(screen.getByRole('link', { name: /Practice & CBT/i }));
+    await user.click(screen.getByRole('button', { name: 'Sign in to continue' }));
+    const authDialog = screen.getByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/^Email address/), 'adaeze@student.ng');
+    await user.type(within(authDialog).getByLabelText(/^Password/), 'SecurePass123!');
+    await user.click(within(authDialog).getByRole('button', { name: /^Sign in$/ }));
+
+    await waitFor(() => {
+      assert.ok(screen.getByText('UTME Mathematics Full Timed Mock'));
+    });
+
+    await user.click(screen.getByRole('link', { name: 'Syllabus Tree' }));
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'Syllabus Tree Explorer' }));
+    });
+
+    // Go Back to /cbt (inactive lobby -> no confirmation)
+    window.history.back();
+    await waitFor(() => {
+      assert.ok(screen.getByText('UTME Mathematics Full Timed Mock'));
+    });
+
+    // Start active CBT session on /cbt while /syllabus sits in Forward history
+    await user.click(screen.getByRole('button', { name: 'Start simulation' }));
+    await waitFor(() => {
+      assert.ok(screen.getByText('MTH-2025-Q01'));
+    });
+
+    // Trigger browser Forward navigation -> blocked by ConfirmDialog, URL stays /cbt
+    window.history.forward();
+    await waitFor(() => {
+      assert.ok(screen.getByRole('alertdialog'));
+    });
+    assert.equal(window.location.pathname, '/cbt');
+
+    // Cancel keeps exam open
+    await user.click(screen.getByRole('button', { name: 'Stay in exam' }));
+    assert.ok(screen.getByText('MTH-2025-Q01'));
+    assert.equal(window.location.pathname, '/cbt');
+
+    // Simulate Forward popstate to /syllabus and confirm exit -> arrives at Syllabus Tree Explorer
+    window.history.replaceState(null, '', '/syllabus');
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    await waitFor(() => {
+      assert.ok(screen.getByRole('alertdialog'));
+    });
+    await user.click(screen.getByRole('button', { name: 'Leave simulation' }));
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'Syllabus Tree Explorer' }));
+    });
+    assert.equal(window.location.pathname, '/syllabus');
+  });
 });

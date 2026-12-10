@@ -535,6 +535,12 @@ export function renderWithProviders(
   );
 }
 
+/**
+ * Structural WCAG 2.2 accessibility audit under JSDOM.
+ * Note: JSDOM does not resolve compiled Tailwind v4 stylesheets or compute visual pixel styles,
+ * so `color-contrast` cannot be evaluated accurately here and is verified separately with
+ * `color-contrast` enabled in real headless Chromium (`npm run test:browser`).
+ */
 export async function assertNoAxeViolations(container: HTMLElement): Promise<void> {
   const results = await axe.run(container, {
     rules: {

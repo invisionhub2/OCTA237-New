@@ -269,4 +269,137 @@ describe('Question Content Rendering & CBT Practice Experience', () => {
       assert.ok(screen.getByText('Submission gateway timeout'));
     });
   });
+
+  it('renders wide KaTeX formulas, wide tables, and long multi-paragraph passages inside keyboard-scrollable containers', async () => {
+    const longParagraph = Array.from(
+      { length: 8 },
+      (_, idx) =>
+        `Paragraph ${idx + 1}: In Nigerian agricultural economics, mechanized cooperative farming raises yield per hectare across savanna zones.`,
+    ).join('\n');
+
+    const blocks: readonly ContentBlock[] = [
+      { id: 'long-1', type: 'text', text: longParagraph },
+      {
+        id: 'wide-formula',
+        type: 'formula',
+        latex:
+          '\\sum_{k=1}^{n} \\binom{n}{k} x^k y^{n-k} = \\int_{0}^{\\infty} e^{-st} \\left(\\frac{a_1 x^4 + a_2 x^3 + a_3 x^2 + a_4 x + a_5}{b_1 y^3 + b_2 y^2 + b_3 y + b_4}\\right) dt',
+        displayMode: true,
+        fallbackText: 'Binomial expansion and Laplace integral identity',
+      },
+      {
+        id: 'wide-table',
+        type: 'table',
+        caption: 'Multi-column UTME laboratory measurements',
+        headers: ['Trial', 'Mass (g)', 'Volume (cm3)', 'Temp (K)', 'Pressure (kPa)', 'Density'],
+        rows: [
+          ['1', '12.4', '4.0', '298', '101.3', '3.10'],
+          ['2', '18.6', '6.0', '300', '101.5', '3.10'],
+        ],
+      },
+    ];
+
+    const { container } = renderWithProviders(<ContentBlockRenderer blocks={blocks} />);
+
+    const formulaRegion = screen.getByRole('region', {
+      name: /Formula: Binomial expansion and Laplace integral identity/,
+    });
+    assert.equal(formulaRegion.getAttribute('tabindex'), '0');
+    assert.ok(formulaRegion.className.includes('overflow-x-auto'));
+
+    const tableRegion = screen.getByRole('region', {
+      name: 'Multi-column UTME laboratory measurements',
+    });
+    assert.equal(tableRegion.getAttribute('tabindex'), '0');
+    assert.ok(tableRegion.className.includes('overflow-x-auto'));
+    assert.ok(screen.getByText(/Paragraph 8:/));
+
+    await assertNoAxeViolations(container);
+  });
+
+  it('isolates 1-second CBT countdown timer ticks so question stems, KaTeX math, and choices do not mutate', async () => {
+    const user = userEvent.setup();
+    const deps = createTestDependencies();
+    const originalNow = Date.now;
+    const baseNow = 1_760_000_000_000;
+    let fakeNow = baseNow;
+
+    const capturedIntervals: Array<() => void> = [];
+    const origSetInterval = window.setInterval;
+    const origClearInterval = window.clearInterval;
+
+    Date.now = () => fakeNow;
+    window.setInterval = ((handler: TimerHandler, timeout?: number) => {
+      if (timeout === 1000 && typeof handler === 'function') {
+        capturedIntervals.push(handler as () => void);
+        return capturedIntervals.length as unknown as number;
+      }
+      return origSetInterval(handler, timeout);
+    }) as typeof window.setInterval;
+    window.clearInterval = ((id?: number) => {
+      if (typeof id === 'number' && id <= capturedIntervals.length) {
+        return;
+      }
+      origClearInterval(id);
+    }) as typeof window.clearInterval;
+
+    try {
+      renderWithProviders(
+        <>
+          <PracticeCbtView />
+          <AuthModal />
+        </>,
+        deps,
+      );
+
+      await user.click(screen.getByRole('button', { name: 'Sign in to practice' }));
+      const authDialog = screen.getByRole('dialog');
+      await user.type(within(authDialog).getByLabelText(/^Email address/), 'adaeze@student.ng');
+      await user.type(within(authDialog).getByLabelText(/^Password/), 'SecurePass123!');
+      await user.click(within(authDialog).getByRole('button', { name: /^Sign in$/ }));
+
+      await waitFor(() => {
+        assert.ok(screen.getByRole('button', { name: 'Start simulation' }));
+      });
+      await user.click(screen.getByRole('button', { name: 'Start simulation' }));
+      await waitFor(() => {
+        assert.ok(screen.getByText('MTH-2025-Q01'));
+      });
+
+      const stemNode = screen.getByText('Evaluate the expression below:');
+      const radiogroup = screen.getByRole('radiogroup', { name: 'Answer choices' });
+      const questionCard = radiogroup.parentElement!;
+
+      let questionCardMutations = 0;
+      const observer = new window.MutationObserver(() => {
+        questionCardMutations += 1;
+      });
+      observer.observe(questionCard, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+
+      // Advance 5 seconds via ExamTimer's 1000ms interval callback
+      assert.ok(capturedIntervals.length >= 1, 'Expected ExamTimer 1000ms interval');
+      const timerTick = capturedIntervals[capturedIntervals.length - 1]!;
+      for (let sec = 1; sec <= 5; sec += 1) {
+        fakeNow = baseNow + sec * 1000;
+        timerTick();
+      }
+
+      await waitFor(() => {
+        assert.ok(screen.getByLabelText('Time remaining 29:55'));
+      });
+
+      observer.disconnect();
+      assert.equal(questionCardMutations, 0);
+      assert.equal(screen.getByText('Evaluate the expression below:'), stemNode);
+    } finally {
+      Date.now = originalNow;
+      window.setInterval = origSetInterval;
+      window.clearInterval = origClearInterval;
+    }
+  });
 });
