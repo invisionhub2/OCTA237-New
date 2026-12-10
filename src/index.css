@@ -17,7 +17,7 @@
   --color-ink-secondary: #374151;
   --color-muted: #505967;
   --color-rule: #e2e6ea;
-  --color-rule-strong: #cbd2d9;
+  --color-rule-strong: #858e9a;
 
   /* Brand Accent (10% budget) */
   --color-accent: #0b4f3a;
@@ -25,7 +25,7 @@
   --color-accent-tint: #eef5f2;
 
   /* Semantic States (high-contrast text + paired soft surface tint) */
-  --color-state-published: #15803d;
+  --color-state-published: #166534;
   --color-state-published-tint: #f0fdf4;
   --color-state-draft: #92400e;
   --color-state-draft-tint: #fef3c7;

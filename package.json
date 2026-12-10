@@ -19,6 +19,7 @@
     "format:check": "prettier --check .",
     "test": "tsx --test \"src/**/__tests__/**/*.test.ts\" \"src/**/__tests__/**/*.test.tsx\" \"scripts/**/__tests__/**/*.test.ts\" \"tests/**/*.test.ts\"",
     "test:watch": "tsx --test --watch \"src/**/__tests__/**/*.test.ts\" \"src/**/__tests__/**/*.test.tsx\" \"scripts/**/__tests__/**/*.test.ts\" \"tests/**/*.test.ts\"",
+    "test:browser": "tsx tests/browser/verify-browser.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
