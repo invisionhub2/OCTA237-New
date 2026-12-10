@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   doublePrecision,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -12,6 +13,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
   varchar,
@@ -366,6 +368,11 @@ export const mediaAssets = pgTable(
     index('idx_media_assets_public_id').on(table.cloudinaryPublicId),
     check('chk_media_assets_ref_non_negative', sql`${table.referenceCount} >= 0`),
     check('chk_media_assets_bytes_non_negative', sql`${table.bytes} >= 0`),
+    check('chk_media_assets_lock_version', sql`${table.lockVersion} >= 1`),
+    check(
+      'chk_media_assets_dimensions_positive',
+      sql`(${table.width} IS NULL OR ${table.width} > 0) AND (${table.height} IS NULL OR ${table.height} > 0)`,
+    ),
   ],
 );
 
@@ -436,6 +443,7 @@ export const questionVersions = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    unique('uq_question_versions_q_id_id').on(table.questionId, table.id),
     uniqueIndex('uq_question_versions_num').on(table.questionId, table.versionNumber),
     uniqueIndex('uq_question_versions_one_draft')
       .on(table.questionId)
@@ -444,6 +452,11 @@ export const questionVersions = pgTable(
       .on(table.questionId)
       .where(sql`${table.status} = 'published'`),
     index('idx_question_versions_status_q').on(table.status, table.questionId),
+    index('idx_question_versions_fts').using(
+      'gin',
+      sql`to_tsvector('english'::regconfig, ${table.searchableText})`,
+    ),
+    check('chk_qv_version_number_positive', sql`${table.versionNumber} >= 1`),
     check('chk_qv_correct_option', sql`${table.correctOption} IN ('A', 'B', 'C', 'D')`),
     check('chk_qv_lock_version', sql`${table.lockVersion} >= 1`),
   ],
@@ -500,6 +513,16 @@ export const extractionJobs = pgTable(
   (table) => [
     index('idx_extraction_jobs_status_created').on(table.status, table.createdAt, table.id),
     index('idx_extraction_jobs_subject_hash').on(table.subjectId, table.contentHash),
+    check('chk_ext_jobs_exam_year', sql`${table.examYear} >= 1978 AND ${table.examYear} <= 2100`),
+    check(
+      'chk_ext_jobs_segments_bounds',
+      sql`${table.totalSegments} >= 0 AND ${table.processedSegments} >= 0 AND ${table.processedSegments} <= ${table.totalSegments}`,
+    ),
+    check('chk_ext_jobs_checkpoint_range', sql`${table.lastCheckpointIndex} >= -1`),
+    check(
+      'chk_ext_jobs_retry_bounds',
+      sql`${table.attemptCount} >= 0 AND ${table.maxAttempts} >= 1 AND ${table.chunkSize} >= 1 AND ${table.concurrencyLimit} >= 1`,
+    ),
   ],
 );
 
@@ -543,6 +566,12 @@ export const extractionSegments = pgTable(
     uniqueIndex('uq_extraction_segments_job_idx').on(table.jobId, table.segmentIndex),
     index('idx_extraction_segments_review').on(table.jobId, table.reviewStatus),
     check('chk_ext_seg_confidence', sql`${table.confidence} >= 0 AND ${table.confidence} <= 1`),
+    check('chk_ext_seg_index_non_negative', sql`${table.segmentIndex} >= 0`),
+    check('chk_ext_seg_page_positive', sql`${table.pageNumber} >= 1`),
+    check(
+      'chk_ext_seg_correct_option',
+      sql`${table.proposedCorrectOption} IN ('A', 'B', 'C', 'D')`,
+    ),
   ],
 );
 
@@ -570,9 +599,15 @@ export const examConfigs = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    unique('uq_exam_configs_id_subject').on(table.id, table.subjectId),
     index('idx_exam_configs_subject_active').on(table.subjectId, table.isActive),
     check('chk_exam_cfg_duration', sql`${table.durationSeconds} >= 60`),
     check('chk_exam_cfg_qcount', sql`${table.questionCount} >= 1`),
+    check('chk_exam_cfg_mode', sql`${table.mode} IN ('timed_mock', 'topic_drill', 'diagnostic')`),
+    check(
+      'chk_exam_cfg_pass_mark',
+      sql`${table.passMarkPercent} >= 0 AND ${table.passMarkPercent} <= 100`,
+    ),
   ],
 );
 
@@ -607,8 +642,32 @@ export const examSessions = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    foreignKey({
+      name: 'fk_exam_sessions_config_subject',
+      columns: [table.configId, table.subjectId],
+      foreignColumns: [examConfigs.id, examConfigs.subjectId],
+    }).onDelete('restrict'),
     index('idx_exam_sessions_student_created').on(table.studentId, table.createdAt),
     index('idx_exam_sessions_status_expires').on(table.status, table.expiresAt),
+    check(
+      'chk_exam_sess_status',
+      sql`${table.status} IN ('CREATED', 'IN_PROGRESS', 'SUBMITTED', 'EXPIRED', 'GRADED')`,
+    ),
+    check('chk_exam_sess_client_mode', sql`${table.clientMode} IN ('online', 'offline')`),
+    check('chk_exam_sess_duration_positive', sql`${table.durationSeconds} >= 60`),
+    check(
+      'chk_exam_sess_counts_valid',
+      sql`${table.totalQuestions} >= 0 AND ${table.answeredCount} >= 0 AND ${table.answeredCount} <= ${table.totalQuestions} AND (${table.correctCount} IS NULL OR (${table.correctCount} >= 0 AND ${table.correctCount} <= ${table.totalQuestions}))`,
+    ),
+    check(
+      'chk_exam_sess_scores_range',
+      sql`(${table.scorePercent} IS NULL OR (${table.scorePercent} >= 0 AND ${table.scorePercent} <= 100)) AND (${table.utmeScaledScore} IS NULL OR (${table.utmeScaledScore} >= 0 AND ${table.utmeScaledScore} <= 400))`,
+    ),
+    check('chk_exam_sess_lock_version', sql`${table.lockVersion} >= 1`),
+    check(
+      'chk_exam_sess_time_order',
+      sql`${table.startedAt} IS NULL OR ${table.expiresAt} IS NULL OR ${table.expiresAt} >= ${table.startedAt}`,
+    ),
   ],
 );
 
@@ -630,7 +689,13 @@ export const examSessionItems = pgTable(
   },
   (table) => [
     uniqueIndex('uq_exam_session_item_pos').on(table.sessionId, table.position),
-    uniqueIndex('uq_exam_session_item_q').on(table.sessionId, table.questionId),
+    unique('uq_exam_session_item_q').on(table.sessionId, table.questionId),
+    foreignKey({
+      name: 'fk_exam_session_items_question_version',
+      columns: [table.questionId, table.questionVersionId],
+      foreignColumns: [questionVersions.questionId, questionVersions.id],
+    }).onDelete('restrict'),
+    check('chk_exam_session_items_position_positive', sql`${table.position} >= 1`),
   ],
 );
 
@@ -655,6 +720,17 @@ export const examAnswers = pgTable(
   (table) => [
     uniqueIndex('uq_exam_answers_session_q').on(table.sessionId, table.questionId),
     index('idx_exam_answers_idempotency').on(table.sessionId, table.idempotencyKey),
+    foreignKey({
+      name: 'fk_exam_answers_session_item',
+      columns: [table.sessionId, table.questionId],
+      foreignColumns: [examSessionItems.sessionId, examSessionItems.questionId],
+    }).onDelete('cascade'),
+    check(
+      'chk_exam_answers_selected_option',
+      sql`${table.selectedOption} IS NULL OR ${table.selectedOption} IN ('A', 'B', 'C', 'D')`,
+    ),
+    check('chk_exam_answers_time_non_negative', sql`${table.timeSpentSeconds} >= 0`),
+    check('chk_exam_answers_lock_version', sql`${table.lockVersion} >= 1`),
   ],
 );
 
@@ -680,7 +756,19 @@ export const analyticsDatasets = pgTable(
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_analytics_datasets_subject_created').on(table.subjectId, table.createdAt)],
+  (table) => [
+    unique('uq_analytics_datasets_id_subject').on(table.id, table.subjectId),
+    index('idx_analytics_datasets_subject_created').on(table.subjectId, table.createdAt),
+    check(
+      'chk_analytics_datasets_year_range',
+      sql`${table.minYear} >= 1978 AND ${table.maxYear} <= 2100 AND ${table.minYear} <= ${table.maxYear}`,
+    ),
+    check('chk_analytics_datasets_obs_non_negative', sql`${table.totalObservedQuestions} >= 0`),
+    check(
+      'chk_analytics_datasets_engine',
+      sql`${table.pipelineEngine} IN ('python_pandas', 'sql_ts_fallback')`,
+    ),
+  ],
 );
 
 export const historicalTopicMetrics = pgTable(
@@ -712,6 +800,23 @@ export const historicalTopicMetrics = pgTable(
   (table) => [
     uniqueIndex('uq_hist_topic_metrics_dataset_topic').on(table.datasetId, table.topicId),
     index('idx_hist_topic_metrics_subject').on(table.subjectId, table.shareOfTotalPercent),
+    foreignKey({
+      name: 'fk_hist_metrics_dataset_subject',
+      columns: [table.datasetId, table.subjectId],
+      foreignColumns: [analyticsDatasets.id, analyticsDatasets.subjectId],
+    }).onDelete('cascade'),
+    check(
+      'chk_hist_metrics_counts_non_negative',
+      sql`${table.observedYearsCount} >= 0 AND ${table.missingYearsCount} >= 0 AND ${table.totalQuestionCount} >= 0`,
+    ),
+    check(
+      'chk_hist_metrics_rates_valid',
+      sql`${table.meanQuestionsPerObservedYear} >= 0 AND ${table.stdDevQuestions} >= 0 AND ${table.shareOfTotalPercent} >= 0 AND ${table.shareOfTotalPercent} <= 100 AND ${table.easySharePercent} >= 0 AND ${table.easySharePercent} <= 100 AND ${table.mediumSharePercent} >= 0 AND ${table.mediumSharePercent} <= 100 AND ${table.hardSharePercent} >= 0 AND ${table.hardSharePercent} <= 100`,
+    ),
+    check(
+      'chk_hist_metrics_last_year_range',
+      sql`${table.lastAppearedYear} IS NULL OR (${table.lastAppearedYear} >= 1978 AND ${table.lastAppearedYear} <= 2100)`,
+    ),
   ],
 );
 
@@ -733,7 +838,22 @@ export const predictionRuns = pgTable(
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_prediction_runs_subject_created').on(table.subjectId, table.createdAt)],
+  (table) => [
+    index('idx_prediction_runs_subject_created').on(table.subjectId, table.createdAt),
+    foreignKey({
+      name: 'fk_prediction_runs_dataset_subject',
+      columns: [table.datasetId, table.subjectId],
+      foreignColumns: [analyticsDatasets.id, analyticsDatasets.subjectId],
+    }).onDelete('cascade'),
+    check(
+      'chk_prediction_runs_year_range',
+      sql`${table.targetExamYear} >= 1978 AND ${table.targetExamYear} <= 2100`,
+    ),
+    check(
+      'chk_prediction_runs_strategy',
+      sql`${table.strategyKey} IN ('baseline_frequency', 'recency_weighted_trend', 'calibrated_logistic_ensemble')`,
+    ),
+  ],
 );
 
 export const topicPredictions = pgTable(
@@ -759,6 +879,11 @@ export const topicPredictions = pgTable(
       'chk_topic_pred_prob',
       sql`${table.calibratedProbability} >= 0 AND ${table.calibratedProbability} <= 1`,
     ),
+    check(
+      'chk_topic_pred_share_range',
+      sql`${table.expectedQuestionSharePercent} >= 0 AND ${table.expectedQuestionSharePercent} <= 100`,
+    ),
+    check('chk_topic_pred_rank_positive', sql`${table.rankPosition} >= 1`),
   ],
 );
 
@@ -799,6 +924,23 @@ export const studentTopicMastery = pgTable(
   (table) => [
     uniqueIndex('uq_student_topic_mastery').on(table.studentId, table.topicId),
     index('idx_student_mastery_subject').on(table.studentId, table.subjectId),
+    check(
+      'chk_mastery_attempts_valid',
+      sql`${table.attemptsCount} >= 0 AND ${table.correctCount} >= 0 AND ${table.correctCount} <= ${table.attemptsCount}`,
+    ),
+    check('chk_mastery_avg_time_non_negative', sql`${table.avgTimeSeconds} >= 0`),
+    check(
+      'chk_mastery_scores_unit_interval',
+      sql`${table.rawAccuracy} >= 0 AND ${table.rawAccuracy} <= 1 AND ${table.masteryScore} >= 0 AND ${table.masteryScore} <= 1 AND ${table.confidenceLower} >= 0 AND ${table.confidenceLower} <= 1 AND ${table.confidenceUpper} >= 0 AND ${table.confidenceUpper} <= 1 AND ${table.confidenceLower} <= ${table.confidenceUpper} AND ${table.uncertaintyWidth} >= 0 AND ${table.uncertaintyWidth} <= 1`,
+    ),
+    check(
+      'chk_mastery_confidence_level',
+      sql`${table.confidenceLevel} IN ('INSUFFICIENT_DATA', 'LOW', 'MODERATE', 'ESTABLISHED')`,
+    ),
+    check(
+      'chk_mastery_strategy_key',
+      sql`${table.scoringStrategyKey} IN ('confidence_weighted', 'bayesian_bkt')`,
+    ),
   ],
 );
 
@@ -806,20 +948,30 @@ export const studentTopicMastery = pgTable(
 // Phase 13 — Subscriptions and Payments
 // ============================================================================
 
-export const subscriptionPlans = pgTable('subscription_plans', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  code: varchar('code', { length: 32 }).notNull().unique(),
-  name: varchar('name', { length: 120 }).notNull(),
-  description: text('description').notNull(),
-  priceNgnKobo: integer('price_ngn_kobo').notNull(),
-  billingIntervalDays: integer('billing_interval_days').notNull().default(30),
-  maxOfflinePacks: integer('max_offline_packs').notNull().default(1),
-  dailyCbtSessionLimit: integer('daily_cbt_session_limit').notNull().default(5),
-  includesPredictions: boolean('includes_predictions').notNull().default(true),
-  includesMasteryEngine: boolean('includes_mastery_engine').notNull().default(true),
-  offlineGraceDays: integer('offline_grace_days').notNull().default(3),
-  isActive: boolean('is_active').notNull().default(true),
-});
+export const subscriptionPlans = pgTable(
+  'subscription_plans',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    code: varchar('code', { length: 32 }).notNull().unique(),
+    name: varchar('name', { length: 120 }).notNull(),
+    description: text('description').notNull(),
+    priceNgnKobo: integer('price_ngn_kobo').notNull(),
+    billingIntervalDays: integer('billing_interval_days').notNull().default(30),
+    maxOfflinePacks: integer('max_offline_packs').notNull().default(1),
+    dailyCbtSessionLimit: integer('daily_cbt_session_limit').notNull().default(5),
+    includesPredictions: boolean('includes_predictions').notNull().default(true),
+    includesMasteryEngine: boolean('includes_mastery_engine').notNull().default(true),
+    offlineGraceDays: integer('offline_grace_days').notNull().default(3),
+    isActive: boolean('is_active').notNull().default(true),
+  },
+  (table) => [
+    check('chk_sub_plans_price_non_negative', sql`${table.priceNgnKobo} >= 0`),
+    check(
+      'chk_sub_plans_quotas_positive',
+      sql`${table.billingIntervalDays} >= 1 AND ${table.maxOfflinePacks} >= 0 AND ${table.dailyCbtSessionLimit} >= 1 AND ${table.offlineGraceDays} >= 0`,
+    ),
+  ],
+);
 
 export const subscriptions = pgTable(
   'subscriptions',
@@ -842,7 +994,18 @@ export const subscriptions = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_subscriptions_user_status').on(table.userId, table.status)],
+  (table) => [
+    index('idx_subscriptions_user_status').on(table.userId, table.status),
+    check(
+      'chk_subscriptions_status',
+      sql`${table.status} IN ('PENDING', 'TRIALING', 'ACTIVE', 'PAST_DUE', 'CANCELLED', 'EXPIRED')`,
+    ),
+    check(
+      'chk_subscriptions_period_order',
+      sql`${table.currentPeriodEnd} > ${table.currentPeriodStart}`,
+    ),
+    check('chk_subscriptions_lock_version', sql`${table.lockVersion} >= 1`),
+  ],
 );
 
 export const paymentTransactions = pgTable(
@@ -866,7 +1029,11 @@ export const paymentTransactions = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_payment_tx_user_created').on(table.userId, table.createdAt)],
+  (table) => [
+    index('idx_payment_tx_user_created').on(table.userId, table.createdAt),
+    check('chk_payment_tx_amount_positive', sql`${table.amountNgnKobo} > 0`),
+    check('chk_payment_tx_status', sql`${table.status} IN ('INITIALIZED', 'SUCCEEDED', 'FAILED')`),
+  ],
 );
 
 export const paymentWebhookEvents = pgTable(
@@ -883,7 +1050,13 @@ export const paymentWebhookEvents = pgTable(
     receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
     processedAt: timestamp('processed_at', { withTimezone: true }),
   },
-  (table) => [uniqueIndex('uq_webhook_provider_event').on(table.provider, table.externalEventId)],
+  (table) => [
+    uniqueIndex('uq_webhook_provider_event').on(table.provider, table.externalEventId),
+    check(
+      'chk_webhook_processing_status',
+      sql`${table.processingStatus} IN ('RECEIVED', 'PROCESSED', 'IGNORED_DUPLICATE', 'FAILED')`,
+    ),
+  ],
 );
 
 // ============================================================================
@@ -904,7 +1077,17 @@ export const offlineSyncReceipts = pgTable(
     serverVersion: integer('server_version'),
     processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex('uq_offline_sync_user_op').on(table.userId, table.operationId)],
+  (table) => [
+    uniqueIndex('uq_offline_sync_user_op').on(table.userId, table.operationId),
+    check(
+      'chk_offline_sync_status',
+      sql`${table.status} IN ('ACCEPTED', 'DUPLICATE', 'CONFLICT', 'REJECTED')`,
+    ),
+    check(
+      'chk_offline_sync_server_version',
+      sql`${table.serverVersion} IS NULL OR ${table.serverVersion} >= 1`,
+    ),
+  ],
 );
 
 // ============================================================================
@@ -925,7 +1108,11 @@ export const domainOutboxEvents = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
   },
-  (table) => [index('idx_outbox_status_created').on(table.status, table.createdAt)],
+  (table) => [
+    index('idx_outbox_status_created').on(table.status, table.createdAt),
+    check('chk_outbox_status', sql`${table.status} IN ('PENDING', 'DISPATCHED', 'FAILED')`),
+    check('chk_outbox_attempts_non_negative', sql`${table.attempts} >= 0`),
+  ],
 );
 
 export const notifications = pgTable(
@@ -952,5 +1139,11 @@ export const notifications = pgTable(
   (table) => [
     index('idx_notifications_recipient_created').on(table.recipientUserId, table.createdAt),
     index('idx_notifications_status_created').on(table.status, table.createdAt),
+    check('chk_notifications_channel', sql`${table.channel} IN ('in_app', 'email')`),
+    check(
+      'chk_notifications_status',
+      sql`${table.status} IN ('PENDING', 'SENT', 'FAILED', 'DEAD_LETTERED')`,
+    ),
+    check('chk_notifications_attempts_non_negative', sql`${table.attempts} >= 0`),
   ],
 );

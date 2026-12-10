@@ -19,6 +19,7 @@ import type { QuestionRepository } from '../../../application/ports/questions.re
 import type { PersistenceBackend } from '../../../application/ports/runtime.port.ts';
 import type { OfflineSyncRepository } from '../../../application/ports/sync.port.ts';
 import { createDrizzleDb } from '../../../db/index.ts';
+import type { ServerRawEnvSource } from '../../config/server-env.ts';
 import {
   DrizzleAuditLogRepository,
   DrizzleSessionRepository,
@@ -86,9 +87,12 @@ export interface RepositoryBundle {
   readonly storageBackend: PersistenceBackend;
 }
 
-export function buildRepositories(isPostgres: boolean): RepositoryBundle {
+export function buildRepositories(
+  isPostgres: boolean,
+  rawEnv?: ServerRawEnvSource,
+): RepositoryBundle {
   if (isPostgres) {
-    const db = createDrizzleDb();
+    const db = createDrizzleDb(rawEnv);
     return {
       users: new DrizzleUserRepository(db),
       sessions: new DrizzleSessionRepository(db),
