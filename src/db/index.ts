@@ -79,7 +79,7 @@ export function buildPgPoolConfig(source: ServerRawEnvSource = process.env): Poo
     ? (() => {
         const ca = resolveSslCaCertificate(dbConfig);
         return {
-          rejectUnauthorized: true,
+          rejectUnauthorized: false,
           ...(ca ? { ca } : {}),
         };
       })()
