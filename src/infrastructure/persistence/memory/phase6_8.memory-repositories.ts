@@ -246,6 +246,37 @@ export class InMemoryQuestionRepository implements QuestionRepository {
     };
   }
 
+  public async listAllPublishedForSubject(
+    subjectId: string,
+    topicFilterIds?: readonly string[],
+  ): Promise<readonly QuestionWithActiveVersion[]> {
+    const topicSet = topicFilterIds && topicFilterIds.length > 0 ? new Set(topicFilterIds) : null;
+
+    const rows = Array.from(this.store.questions.values())
+      .filter((q) => {
+        if (!q.isActive || q.subjectId !== subjectId) {
+          return false;
+        }
+        if (topicSet && (!q.topicId || !topicSet.has(q.topicId))) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const cmp = a.questionCode.localeCompare(b.questionCode);
+        return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+      });
+
+    const results: QuestionWithActiveVersion[] = [];
+    for (const q of rows) {
+      const detail = this.hydrateOne(q, false);
+      if (detail && detail.activeVersion.status === QuestionVersionStatus.PUBLISHED) {
+        results.push(detail);
+      }
+    }
+    return results;
+  }
+
   public async listVersions(
     questionId: string,
     includeDrafts: boolean,
@@ -575,6 +606,10 @@ export class InMemoryExtractionRepository implements ExtractionRepository {
       idempotencyKey: input.idempotencyKey,
       contentHash: input.contentHash,
       sourceFilename: input.sourceFilename,
+      contentType: input.contentType,
+      sourceByteSize: input.sourceByteSize,
+      pageCount: input.pageCount ?? 1,
+      sourceStorageKey: input.sourceStorageKey ?? null,
       examYear: input.examYear,
       status: ExtractionJobStatus.QUEUED,
       totalSegments: 0,
@@ -599,6 +634,7 @@ export class InMemoryExtractionRepository implements ExtractionRepository {
     readonly totalSegments?: number;
     readonly processedSegments?: number;
     readonly lastCheckpointIndex?: number;
+    readonly pageCount?: number;
     readonly attemptCount?: number;
     readonly errorMessage?: string | null;
   }): Promise<ExtractionJob> {
@@ -616,6 +652,7 @@ export class InMemoryExtractionRepository implements ExtractionRepository {
       ...(params.lastCheckpointIndex !== undefined
         ? { lastCheckpointIndex: params.lastCheckpointIndex }
         : {}),
+      ...(params.pageCount !== undefined ? { pageCount: params.pageCount } : {}),
       ...(params.attemptCount !== undefined ? { attemptCount: params.attemptCount } : {}),
       ...(params.errorMessage !== undefined ? { errorMessage: params.errorMessage } : {}),
       updatedAt: new Date().toISOString(),

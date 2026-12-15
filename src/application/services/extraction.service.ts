@@ -27,6 +27,7 @@ import type { EventBus } from '../ports/event-bus.port.ts';
 import type {
   AiClassificationTopicContext,
   AiClassifierPort,
+  DocumentStoragePort,
   ExtractionRepository,
   OcrExtractionInput,
   OcrProviderPort,
@@ -46,6 +47,7 @@ export interface ExtractionQueuePayload {
   readonly syllabusVersionId: string | null;
   readonly sourceFilename: string;
   readonly contentType: OcrExtractionInput['contentType'];
+  readonly sourceStorageKey: string | null;
   readonly rawTextContent?: string;
   readonly base64ImagePayload?: string;
   readonly chunkSize: number;
@@ -73,6 +75,7 @@ export class ExtractionService {
   private readonly questions: QuestionRepository;
   private readonly ocrProvider: OcrProviderPort;
   private readonly aiClassifier: AiClassifierPort;
+  private readonly documentStorage: DocumentStoragePort | null;
   private readonly jobQueue: JobQueuePort;
   private readonly auditLogs: AuditLogRepository;
   private readonly eventBus: EventBus;
@@ -86,6 +89,7 @@ export class ExtractionService {
     readonly questions: QuestionRepository;
     readonly ocrProvider: OcrProviderPort;
     readonly aiClassifier: AiClassifierPort;
+    readonly documentStorage?: DocumentStoragePort;
     readonly jobQueue: JobQueuePort;
     readonly auditLogs: AuditLogRepository;
     readonly eventBus: EventBus;
@@ -98,6 +102,7 @@ export class ExtractionService {
     this.questions = deps.questions;
     this.ocrProvider = deps.ocrProvider;
     this.aiClassifier = deps.aiClassifier;
+    this.documentStorage = deps.documentStorage ?? null;
     this.jobQueue = deps.jobQueue;
     this.auditLogs = deps.auditLogs;
     this.eventBus = deps.eventBus;
@@ -170,13 +175,20 @@ export class ExtractionService {
     const rawSource = input.rawTextContent ?? input.base64ImagePayload ?? '';
     if (rawSource.trim().length < 5) {
       throw new ValidationError(
-        'Document content or scanned image payload is required for extraction.',
+        'Document content or scanned image/PDF payload is required for extraction.',
         undefined,
         correlationId,
       );
     }
 
-    const contentHash = computeContentFingerprint(rawSource);
+    const inspection = this.ocrProvider.inspectSource({
+      sourceFilename: input.sourceFilename.trim(),
+      contentType: input.contentType,
+      rawTextContent: input.rawTextContent,
+      base64ImagePayload: input.base64ImagePayload,
+    });
+
+    const contentHash = inspection.sha256 || computeContentFingerprint(rawSource);
     const idempotencyKey =
       input.idempotencyKey?.trim() || `${subject.code}:${input.examYear}:${contentHash}`;
 
@@ -207,12 +219,27 @@ export class ExtractionService {
     const concurrencyLimit = Math.min(4, Math.max(1, Math.trunc(input.concurrencyLimit ?? 2)));
     const maxAttempts = 3;
 
+    let sourceStorageKey: string | null = null;
+    if (this.documentStorage && inspection.binaryBytes) {
+      const safeName = input.sourceFilename.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+      const stored = await this.documentStorage.saveSourceDocument({
+        storageKey: `${subject.code}/${input.examYear}/${contentHash.slice(0, 24)}-${safeName}`,
+        contentType: input.contentType,
+        data: inspection.binaryBytes,
+      });
+      sourceStorageKey = stored.storageKey;
+    }
+
     const job = await this.extractionRepo.createJob({
       subjectId: subject.id,
       syllabusVersionId: publishedVersion?.id ?? null,
       idempotencyKey,
       contentHash,
       sourceFilename: input.sourceFilename.trim(),
+      contentType: input.contentType,
+      sourceByteSize: inspection.byteSize,
+      pageCount: inspection.pageCount,
+      sourceStorageKey,
       examYear: input.examYear,
       chunkSize,
       concurrencyLimit,
@@ -228,8 +255,9 @@ export class ExtractionService {
         syllabusVersionId: publishedVersion?.id ?? null,
         sourceFilename: job.sourceFilename,
         contentType: input.contentType,
+        sourceStorageKey,
         rawTextContent: input.rawTextContent,
-        base64ImagePayload: input.base64ImagePayload,
+        base64ImagePayload: sourceStorageKey ? undefined : input.base64ImagePayload,
         chunkSize,
         concurrencyLimit,
         correlationId,
@@ -253,6 +281,10 @@ export class ExtractionService {
       metadata: {
         subjectCode: subject.code,
         sourceFilename: job.sourceFilename,
+        contentType: input.contentType,
+        sourceByteSize: inspection.byteSize,
+        pageCount: inspection.pageCount,
+        sourceStorageKey,
         contentHash,
         idempotencyKey,
       },
@@ -455,6 +487,12 @@ export class ExtractionService {
       input.questionCode?.trim().toUpperCase() ||
       `${subject.code}-${job.examYear}-EXT-${String(segment.segmentIndex + 1).padStart(3, '0')}-${job.id.slice(0, 4).toUpperCase()}`;
 
+    const provenanceString =
+      `${job.sourceFilename} · Page ${segment.pageNumber} (${segment.boundingSummary}) · sha256:${job.contentHash.slice(0, 12)}`.slice(
+        0,
+        255,
+      );
+
     const createdQuestion = await this.questions.createWithInitialVersion({
       questionCode: generatedCode,
       subjectId: job.subjectId,
@@ -463,7 +501,7 @@ export class ExtractionService {
       examYear: job.examYear,
       paperType: 'UTME Extracted',
       difficulty: input.difficulty ?? segment.difficulty,
-      sourceProvenance: `${job.sourceFilename} (${segment.boundingSummary})`,
+      sourceProvenance: provenanceString,
       createdBy: actor.id,
       versionLabel: 'v1.0',
       sourceBlocks: sanitized.sourceBlocks,
@@ -531,15 +569,31 @@ export class ExtractionService {
         totalSegments: job.totalSegments,
       });
 
-      // Check existing segments for resumable checkpointing on retry
-      let existingSegments = await this.extractionRepo.listSegmentsByJob(job.id);
-      const layoutSegments = await this.ocrProvider.extractAndSegment({
+      // Load persisted source artifact if available so retries/DLQ recovery work cleanly
+      const storageKey = payload.sourceStorageKey ?? job.sourceStorageKey;
+      const persistedBytes =
+        storageKey && this.documentStorage
+          ? await this.documentStorage.readSourceDocument(storageKey)
+          : null;
+
+      const ocrInput: OcrExtractionInput = {
         sourceFilename: payload.sourceFilename,
         contentType: payload.contentType,
         rawTextContent: payload.rawTextContent,
         base64ImagePayload: payload.base64ImagePayload,
+        sourceBytes: persistedBytes ?? undefined,
         chunkSize: 120,
-      });
+      };
+
+      // Check existing segments for resumable checkpointing on retry
+      let existingSegments = await this.extractionRepo.listSegmentsByJob(job.id);
+      const extractionResult = this.ocrProvider.extractDocument
+        ? await this.ocrProvider.extractDocument(ocrInput)
+        : {
+            pageCount: job.pageCount,
+            segments: await this.ocrProvider.extractAndSegment(ocrInput),
+          };
+      const layoutSegments = extractionResult.segments;
 
       assertExtractionTransition(
         job.id,
@@ -553,6 +607,7 @@ export class ExtractionService {
         {
           totalSegments: layoutSegments.length,
           processedSegments: job.processedSegments,
+          pageCount: extractionResult.pageCount,
         },
       );
 
@@ -784,6 +839,7 @@ export class ExtractionService {
       readonly totalSegments?: number;
       readonly processedSegments?: number;
       readonly lastCheckpointIndex?: number;
+      readonly pageCount?: number;
       readonly attemptCount?: number;
       readonly errorMessage?: string | null;
     },

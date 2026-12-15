@@ -122,6 +122,7 @@ export async function segmentDocumentByLayout(
 ): Promise<readonly LayoutSegment[]> {
   const segments: LayoutSegment[] = [];
   let currentPage = 1;
+  let startPageNumber = 1;
   let currentNumber: string | null = null;
   let currentLines: string[] = [];
   let currentOptions: Record<'A' | 'B' | 'C' | 'D', string> = {
@@ -163,8 +164,8 @@ export async function segmentDocumentByLayout(
     const index = segments.length;
     segments.push({
       segmentIndex: index,
-      pageNumber: currentPage,
-      boundingSummary: `Page ${currentPage} · Lines ${startLineNumber}–${endLineNumber}`,
+      pageNumber: startPageNumber,
+      boundingSummary: `Page ${startPageNumber} · Lines ${startLineNumber}–${endLineNumber}`,
       rawText,
       sourceBlocks: buildSourceBlocks(stemOnly || rawText, latexMatches, figureMatches, index),
       detectedQuestionNumber: currentNumber,
@@ -200,6 +201,7 @@ export async function segmentDocumentByLayout(
         currentLines = [qMatch[2] ?? trimmed];
         currentOptions = { A: '', B: '', C: '', D: '' };
         startLineNumber = globalLineNumber;
+        startPageNumber = currentPage;
         continue;
       }
 
@@ -213,6 +215,7 @@ export async function segmentDocumentByLayout(
 
       if (currentLines.length === 0) {
         startLineNumber = globalLineNumber;
+        startPageNumber = currentPage;
       }
       currentLines.push(trimmed);
     }

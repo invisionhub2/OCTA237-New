@@ -37,6 +37,7 @@ export interface DomainOutboxRecord {
   readonly status: OutboxEventStatus;
   readonly attempts: number;
   readonly lastError: string | null;
+  readonly nextAttemptAt: string;
   readonly createdAt: string;
   readonly dispatchedAt: string | null;
 }

@@ -10,6 +10,7 @@ import type { LayoutSegment } from '../../domain/extraction/layout-segmenter.ts'
 import { QuestionDifficulty } from '../../domain/questions/entities.ts';
 
 const GEMINI_MODEL = 'gemini-4-hydrogen';
+const MAX_TRANSIENT_RETRIES = 2;
 
 const aiClassificationSchema = z.object({
   suggestedTopicCode: z.string().trim().min(1).max(32),
@@ -26,6 +27,11 @@ const aiClassificationSchema = z.object({
   }),
   suggestedCorrectOption: z.enum(['A', 'B', 'C', 'D']),
 });
+
+function isRetryableGeminiError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return /429|RESOURCE_EXHAUSTED|500|502|503|504|ETIMEDOUT|ECONNRESET|fetch failed/i.test(msg);
+}
 
 export class GeminiClassifierAdapter implements AiClassifierPort {
   public readonly providerName = 'gemini-4-hydrogen';
@@ -86,77 +92,95 @@ export class GeminiClassifierAdapter implements AiClassifierPort {
       JSON.stringify(params.segment.detectedOptions),
     ].join('\n');
 
-    try {
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              suggestedTopicCode: { type: Type.STRING },
-              confidence: { type: Type.NUMBER },
-              difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
-              rationale: { type: Type.STRING },
-              reconstructedStem: { type: Type.STRING },
-              extractedLatex: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              options: {
-                type: Type.OBJECT,
-                properties: {
-                  A: { type: Type.STRING },
-                  B: { type: Type.STRING },
-                  C: { type: Type.STRING },
-                  D: { type: Type.STRING },
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt += 1) {
+      try {
+        const response = await ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                suggestedTopicCode: { type: Type.STRING },
+                confidence: { type: Type.NUMBER },
+                difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                rationale: { type: Type.STRING },
+                reconstructedStem: { type: Type.STRING },
+                extractedLatex: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
                 },
-                required: ['A', 'B', 'C', 'D'],
+                options: {
+                  type: Type.OBJECT,
+                  properties: {
+                    A: { type: Type.STRING },
+                    B: { type: Type.STRING },
+                    C: { type: Type.STRING },
+                    D: { type: Type.STRING },
+                  },
+                  required: ['A', 'B', 'C', 'D'],
+                },
+                suggestedCorrectOption: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
               },
-              suggestedCorrectOption: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
+              required: [
+                'suggestedTopicCode',
+                'confidence',
+                'difficulty',
+                'rationale',
+                'reconstructedStem',
+                'extractedLatex',
+                'options',
+                'suggestedCorrectOption',
+              ],
             },
-            required: [
-              'suggestedTopicCode',
-              'confidence',
-              'difficulty',
-              'rationale',
-              'reconstructedStem',
-              'extractedLatex',
-              'options',
-              'suggestedCorrectOption',
-            ],
           },
-        },
-      });
+        });
 
-      const rawText = response.text?.trim();
-      if (!rawText) {
+        const rawText = response.text?.trim();
+        if (!rawText) {
+          throw new ExternalServiceError(
+            this.providerName,
+            'Gemini classification returned an empty response.',
+          );
+        }
+
+        const parsedJson: unknown = JSON.parse(rawText);
+        const validated = aiClassificationSchema.safeParse(parsedJson);
+        if (!validated.success) {
+          throw new ExternalServiceError(
+            this.providerName,
+            `Gemini output failed structured schema validation: ${validated.error.issues[0]?.message ?? 'invalid schema'}`,
+          );
+        }
+
+        return validated.data;
+      } catch (error) {
+        if (error instanceof ConfigurationError) {
+          throw error;
+        }
+        lastError = error;
+        if (attempt < MAX_TRANSIENT_RETRIES && isRetryableGeminiError(error)) {
+          const delayMs = 250 * 2 ** attempt;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          continue;
+        }
+        if (error instanceof ExternalServiceError) {
+          throw error;
+        }
         throw new ExternalServiceError(
           this.providerName,
-          'Gemini classification returned an empty response.',
+          `Gemini classification failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+          error,
         );
       }
-
-      const parsedJson: unknown = JSON.parse(rawText);
-      const validated = aiClassificationSchema.safeParse(parsedJson);
-      if (!validated.success) {
-        throw new ExternalServiceError(
-          this.providerName,
-          `Gemini output failed structured schema validation: ${validated.error.issues[0]?.message ?? 'invalid schema'}`,
-        );
-      }
-
-      return validated.data;
-    } catch (error) {
-      if (error instanceof ConfigurationError || error instanceof ExternalServiceError) {
-        throw error;
-      }
-      throw new ExternalServiceError(
-        this.providerName,
-        `Gemini classification failed: ${error instanceof Error ? error.message : 'unknown error'}`,
-        error,
-      );
     }
+
+    throw new ExternalServiceError(
+      this.providerName,
+      `Gemini classification failed after retries: ${lastError instanceof Error ? lastError.message : 'unknown error'}`,
+      lastError,
+    );
   }
 }

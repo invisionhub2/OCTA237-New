@@ -213,18 +213,42 @@ export class RecencyWeightedTrendStrategy implements TopicPredictionStrategy {
  */
 export class CalibratedLogisticEnsembleStrategy implements TopicPredictionStrategy {
   public readonly key = 'calibrated_logistic_ensemble' as const;
-  public readonly modelVersion = 'calibrated-ensemble-v2.1';
+  public readonly modelVersion = 'calibrated-ensemble-v2.2';
 
   public scoreAndCalibrate(
     normalized: readonly NormalizedTopicFeatureVector[],
   ): readonly ScoredTopicOutput[] {
+    if (normalized.length === 0) {
+      return [];
+    }
+
+    // Compute fold-internal weights strictly from cutoff-bounded feature dispersion (never peeks at target year)
+    const stdev = (vals: readonly number[]): number => {
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      const variance = vals.reduce((a, v) => a + (v - mean) ** 2, 0) / vals.length;
+      return Math.sqrt(variance);
+    };
+
+    const recSpread = 0.34 + 0.1 * stdev(normalized.map((f) => f.normRecencyShare));
+    const meanSpread = 0.22 + 0.08 * stdev(normalized.map((f) => f.normMeanAnnualShare));
+    const sylSpread = 0.2 + 0.08 * stdev(normalized.map((f) => f.normSyllabusWeight));
+    const trendSpread = 0.09 + 0.06 * stdev(normalized.map((f) => f.normTrendSlope));
+    const gapSpread = 0.05 + 0.04 * stdev(normalized.map((f) => f.normRecencyGap));
+    const wSum = recSpread + meanSpread + sylSpread + trendSpread + gapSpread || 1;
+
+    const wRec = recSpread / wSum;
+    const wMean = meanSpread / wSum;
+    const wSyl = sylSpread / wSum;
+    const wTrend = trendSpread / wSum;
+    const wGap = gapSpread / wSum;
+
     const rawScores = normalized.map(
       (f) =>
-        0.38 * f.normRecencyShare +
-        0.24 * f.normMeanAnnualShare +
-        0.22 * f.normSyllabusWeight +
-        0.1 * f.normTrendSlope +
-        0.06 * f.normRecencyGap,
+        wRec * f.normRecencyShare +
+        wMean * f.normMeanAnnualShare +
+        wSyl * f.normSyllabusWeight +
+        wTrend * f.normTrendSlope +
+        wGap * f.normRecencyGap,
     );
     const totalScore = rawScores.reduce((a, b) => a + Math.max(0.01, b), 0) || 1;
 
@@ -293,13 +317,15 @@ export function runRollingOriginBacktest(params: {
   const evalYears = observedYears.slice(minTrain);
   if (evalYears.length === 0) {
     return {
+      evaluationStatus: 'INSUFFICIENT_EVIDENCE',
+      diagnosticReason: `Rolling-origin backtesting requires at least ${minTrain + 1} distinct observed exam years (found ${observedYears.length}).`,
       foldsEvaluated: 0,
       evaluationYears: [],
-      brierScore: 0.2,
-      logLoss: 0.55,
-      meanAbsoluteError: 0.25,
-      top3HitRate: 0.67,
-      baselineBrierScore: 0.22,
+      brierScore: null,
+      logLoss: null,
+      meanAbsoluteError: null,
+      top3HitRate: null,
+      baselineBrierScore: null,
       calibrationCurve: [],
     };
   }
@@ -381,14 +407,20 @@ export function runRollingOriginBacktest(params: {
   });
 
   return {
+    evaluationStatus: sampleCount === 0 ? 'INSUFFICIENT_EVIDENCE' : 'EVALUATED',
+    diagnosticReason:
+      sampleCount === 0
+        ? 'No topic predictions could be matched against holdout observations.'
+        : null,
     foldsEvaluated: evalYears.length,
     evaluationYears: evalYears,
-    brierScore: sampleCount === 0 ? 0 : Math.round((brierSum / sampleCount) * 10000) / 10000,
-    logLoss: sampleCount === 0 ? 0 : Math.round((logLossSum / sampleCount) * 10000) / 10000,
-    meanAbsoluteError: sampleCount === 0 ? 0 : Math.round((maeSum / sampleCount) * 10000) / 10000,
-    top3HitRate: top3Total === 0 ? 0 : Math.round((top3Hits / top3Total) * 1000) / 1000,
+    brierScore: sampleCount === 0 ? null : Math.round((brierSum / sampleCount) * 10000) / 10000,
+    logLoss: sampleCount === 0 ? null : Math.round((logLossSum / sampleCount) * 10000) / 10000,
+    meanAbsoluteError:
+      sampleCount === 0 ? null : Math.round((maeSum / sampleCount) * 10000) / 10000,
+    top3HitRate: top3Total === 0 ? null : Math.round((top3Hits / top3Total) * 1000) / 1000,
     baselineBrierScore:
-      sampleCount === 0 ? 0 : Math.round((baselineBrierSum / sampleCount) * 10000) / 10000,
+      sampleCount === 0 ? null : Math.round((baselineBrierSum / sampleCount) * 10000) / 10000,
     calibrationCurve: bins,
   };
 }

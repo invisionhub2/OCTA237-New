@@ -79,6 +79,7 @@ const APPROVED_INFRASTRUCTURE_EXTERNAL = new Set<string>([
   'node:fs',
   'node:url',
   'node:tls',
+  'node:zlib',
 ]);
 const APPROVED_CONFIG_EXTERNAL = new Set<string>(['dotenv', 'zod', 'node:url', 'node:path']);
 const APPROVED_PRESENTATION_EXTERNAL = new Set<string>([

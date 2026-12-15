@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type {
   DeadLetterJobRecord,
   EnqueueJobOptions,
+  JobDeadLetterRepository,
   JobQueueHealth,
   JobQueuePort,
   QueueName,
@@ -34,11 +35,13 @@ export class InProcessJobQueueAdapter implements JobQueuePort {
   private readonly workers = new Map<QueueName, WorkerRegistration>();
   private readonly seenKeys = new Map<string, string>();
   private readonly deadLetters = new Map<string, DeadLetterJobRecord>();
+  private readonly deadLetterRepo: JobDeadLetterRepository | null;
   private readonly logger: Logger;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 
-  constructor(logger: Logger) {
+  constructor(logger: Logger, deadLetterRepo?: JobDeadLetterRepository) {
     this.logger = logger;
+    this.deadLetterRepo = deadLetterRepo ?? null;
   }
 
   public registerWorker<TPayload>(
@@ -85,16 +88,26 @@ export class InProcessJobQueueAdapter implements JobQueuePort {
   }
 
   public async listDeadLetters(queueName?: QueueName): Promise<readonly DeadLetterJobRecord[]> {
+    if (this.deadLetterRepo) {
+      return this.deadLetterRepo.listDeadLetters(queueName);
+    }
     const list = Array.from(this.deadLetters.values());
     return queueName ? list.filter((d) => d.queueName === queueName) : list;
   }
 
   public async retryDeadLetter(deadLetterId: string): Promise<boolean> {
-    const dlq = this.deadLetters.get(deadLetterId);
+    let dlq: DeadLetterJobRecord | null;
+    if (this.deadLetterRepo) {
+      dlq = await this.deadLetterRepo.consumeDeadLetterForRetry(deadLetterId);
+    } else {
+      dlq = this.deadLetters.get(deadLetterId) ?? null;
+      if (dlq) {
+        this.deadLetters.delete(deadLetterId);
+      }
+    }
     if (!dlq) {
       return false;
     }
-    this.deadLetters.delete(deadLetterId);
     await this.enqueue(dlq.queueName, dlq.payload, {
       idempotencyKey: `${dlq.idempotencyKey}:retry:${Date.now()}`,
       attempts: 3,
@@ -105,10 +118,13 @@ export class InProcessJobQueueAdapter implements JobQueuePort {
   }
 
   public async getHealth(): Promise<JobQueueHealth> {
+    const deadLetterCount = this.deadLetterRepo
+      ? await this.deadLetterRepo.countPendingDeadLetters()
+      : this.deadLetters.size;
     return {
       backend: 'in-process',
       activeWorkers: this.workers.size,
-      deadLetterCount: this.deadLetters.size,
+      deadLetterCount,
     };
   }
 
@@ -165,16 +181,26 @@ export class InProcessJobQueueAdapter implements JobQueuePort {
             }, delayMs);
             this.timers.add(retryTimer);
           } else {
-            const dlqId = crypto.randomUUID();
-            this.deadLetters.set(dlqId, {
-              id: dlqId,
-              queueName: task.queueName,
-              idempotencyKey: task.options.idempotencyKey,
-              payload: task.payload,
-              errorMessage: message,
-              attemptsMade: task.attempt,
-              failedAt: new Date().toISOString(),
-            });
+            if (this.deadLetterRepo) {
+              await this.deadLetterRepo.recordDeadLetter({
+                queueName: task.queueName,
+                idempotencyKey: task.options.idempotencyKey,
+                payload: task.payload,
+                errorMessage: message,
+                attemptsMade: task.attempt,
+              });
+            } else {
+              const dlqId = crypto.randomUUID();
+              this.deadLetters.set(dlqId, {
+                id: dlqId,
+                queueName: task.queueName,
+                idempotencyKey: task.options.idempotencyKey,
+                payload: task.payload,
+                errorMessage: message,
+                attemptsMade: task.attempt,
+                failedAt: new Date().toISOString(),
+              });
+            }
             this.logger.error('In-process queue moved job to dead-letter store', {
               queueName: task.queueName,
               jobId: task.jobId,

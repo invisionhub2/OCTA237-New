@@ -1,6 +1,8 @@
 import type { Role } from '../../domain/auth/rbac.ts';
 import type { CursorPage } from '../../domain/pagination/cursor.ts';
 
+export type VerificationPurpose = 'email_verify' | 'password_reset';
+
 export interface UserRecord {
   readonly id: string;
   readonly email: string;
@@ -10,12 +12,23 @@ export interface UserRecord {
   readonly isActive: boolean;
   readonly failedLoginAttempts: number;
   readonly lockedUntil: string | null;
+  readonly emailVerifiedAt: string | null;
   readonly lockVersion: number;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
-export type PublicUser = Omit<UserRecord, 'passwordHash' | 'failedLoginAttempts' | 'lockedUntil'>;
+export interface PublicUser {
+  readonly id: string;
+  readonly email: string;
+  readonly fullName: string;
+  readonly role: Role;
+  readonly isActive: boolean;
+  readonly emailVerified: boolean;
+  readonly lockVersion: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
 
 export interface SessionRecord {
   readonly id: string;
@@ -41,11 +54,27 @@ export interface AuditLogRecord {
   readonly createdAt: string;
 }
 
+export interface VerificationTokenRecord {
+  readonly id: string;
+  readonly userId: string;
+  readonly purpose: VerificationPurpose;
+  readonly tokenHash: string;
+  readonly expiresAt: string;
+  readonly consumedAt: string | null;
+  readonly createdAt: string;
+}
+
 export interface CreateUserInput {
   readonly email: string;
   readonly fullName: string;
   readonly passwordHash: string;
   readonly role: Role;
+}
+
+export interface FailedLoginAttemptResult {
+  readonly failedLoginAttempts: number;
+  readonly lockedUntil: string | null;
+  readonly justLocked: boolean;
 }
 
 export interface UserRepository {
@@ -54,8 +83,14 @@ export interface UserRepository {
   hasAnyAdmin(): Promise<boolean>;
   create(input: CreateUserInput): Promise<UserRecord>;
   bootstrapAdminAtomically(input: CreateUserInput): Promise<UserRecord>;
-  recordFailedLogin(userId: string, lockedUntil: string | null): Promise<void>;
+  recordFailedLoginAttempt(
+    userId: string,
+    maxAttempts: number,
+    lockDurationMs: number,
+  ): Promise<FailedLoginAttemptResult>;
   resetFailedLogins(userId: string): Promise<void>;
+  updatePasswordAndUnlock(userId: string, passwordHash: string): Promise<UserRecord | null>;
+  markEmailVerified(userId: string): Promise<UserRecord | null>;
   updateRole(userId: string, role: Role, expectedLockVersion: number): Promise<UserRecord | null>;
   updateActiveStatus(
     userId: string,
@@ -100,4 +135,29 @@ export interface AuditLogRepository {
     readonly resourceType?: string;
     readonly action?: string;
   }): Promise<CursorPage<AuditLogRecord>>;
+}
+
+export interface VerificationTokenRepository {
+  createToken(params: {
+    readonly userId: string;
+    readonly purpose: VerificationPurpose;
+    readonly tokenHash: string;
+    readonly expiresAt: string;
+  }): Promise<VerificationTokenRecord>;
+  consumeValidToken(params: {
+    readonly purpose: VerificationPurpose;
+    readonly tokenHash: string;
+  }): Promise<VerificationTokenRecord | null>;
+  invalidateActiveTokens(userId: string, purpose: VerificationPurpose): Promise<void>;
+}
+
+export interface AuthTransactionContext {
+  readonly users: UserRepository;
+  readonly sessions: SessionRepository;
+  readonly auditLogs: AuditLogRepository;
+  readonly verificationTokens: VerificationTokenRepository;
+}
+
+export interface AuthUnitOfWork {
+  runInTransaction<T>(fn: (ctx: AuthTransactionContext) => Promise<T>): Promise<T>;
 }

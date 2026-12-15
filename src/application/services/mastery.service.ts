@@ -102,7 +102,7 @@ export class MasteryService {
     }
 
     if (updated.length > 0) {
-      this.cache.bumpNamespaceVersion(RECOMMENDATIONS_CACHE_NS);
+      await this.cache.bumpNamespaceVersion(RECOMMENDATIONS_CACHE_NS);
       await this.eventBus.publish({
         eventId: this.crypto.generateId(),
         eventType: 'mastery.student_updated',
@@ -131,9 +131,9 @@ export class MasteryService {
       throw new NotFoundError('Subject', subjectId, correlationId);
     }
 
-    const cacheVer = this.cache.getNamespaceVersion(RECOMMENDATIONS_CACHE_NS);
+    const cacheVer = await this.cache.getNamespaceVersion(RECOMMENDATIONS_CACHE_NS);
     const cacheKey = `mastery:${actor.id}:${subjectId}:${strategyKey}:v${cacheVer}`;
-    const cached = this.cache.get<StudentMasteryOverview>(cacheKey);
+    const cached = await this.cache.get<StudentMasteryOverview>(cacheKey);
     if (cached) {
       return cached;
     }
@@ -210,7 +210,7 @@ export class MasteryService {
       recommendations,
     };
 
-    this.cache.set(cacheKey, overview, 3 * 60 * 1000);
+    await this.cache.set(cacheKey, overview, 3 * 60 * 1000);
     return overview;
   }
 }

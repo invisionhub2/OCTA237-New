@@ -12,7 +12,12 @@ services:
       NODE_ENV: production
       PORT: '3000'
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be configured}
-      DATABASE_SSL: ${DATABASE_SSL:-false}
+      DATABASE_SSL: ${DATABASE_SSL:-true}
+      DATABASE_SSL_CA: ${DATABASE_SSL_CA:-}
+      DATABASE_SSL_CA_PATH: ${DATABASE_SSL_CA_PATH:-}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      COOKIE_SECURE: ${COOKIE_SECURE:-auto}
       REDIS_URL: redis://redis:6379
       ANALYTICS_SERVICE_URL: http://python_analytics:8081
       RESEND_API_KEY: ${RESEND_API_KEY:-}

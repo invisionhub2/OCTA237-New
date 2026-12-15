@@ -117,7 +117,7 @@ export type PredictionRunCompletedEvent = DomainEvent<
     readonly subjectId: string;
     readonly strategyKey: string;
     readonly modelVersion: string;
-    readonly brierScore: number;
+    readonly brierScore: number | null;
     readonly actorId: string;
   }
 >;

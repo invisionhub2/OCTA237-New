@@ -32,6 +32,8 @@ export interface DatabaseRuntimeConfig {
   readonly pool: DatabasePoolConfig;
 }
 
+export type TrustProxySetting = boolean | number | string | readonly string[];
+
 export interface ServerRuntimeConfig {
   readonly env: ServerEnvironment;
   readonly logLevel: LogLevel;
@@ -40,6 +42,10 @@ export interface ServerRuntimeConfig {
   readonly redisUrl: string | null;
   readonly storageBackend: PersistenceBackend;
   readonly isProduction: boolean;
+  readonly isStrictProduction: boolean;
+  readonly trustProxy: TrustProxySetting;
+  readonly appBaseUrl: string;
+  readonly cookieSecureOverride: boolean | null;
 }
 
 export type ServerRawEnvSource = Readonly<Record<string, string | undefined>>;
@@ -317,10 +323,113 @@ export function parseDatabaseRuntimeConfig(
   });
 }
 
+function parseTrustProxy(source: ServerRawEnvSource): TrustProxySetting {
+  const raw = readTrimmed(source, 'TRUST_PROXY');
+  if (raw === undefined) {
+    return 1;
+  }
+  const normalized = raw.toLowerCase();
+  if (normalized === 'false') {
+    return false;
+  }
+  if (normalized === 'true') {
+    return true;
+  }
+  if (/^\d+$/.test(raw)) {
+    const hops = Number.parseInt(raw, 10);
+    if (!Number.isSafeInteger(hops) || hops < 0 || hops > 16) {
+      throw new ConfigurationError('TRUST_PROXY integer hop count must be between 0 and 16.', {
+        key: 'TRUST_PROXY',
+        received: raw,
+      });
+    }
+    return hops;
+  }
+  if (raw.includes(',')) {
+    const entries = raw
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    if (entries.length === 0) {
+      throw new ConfigurationError('TRUST_PROXY comma-separated list cannot be empty.', {
+        key: 'TRUST_PROXY',
+      });
+    }
+    return entries;
+  }
+  return raw;
+}
+
+function parseAppBaseUrl(source: ServerRawEnvSource, env: ServerEnvironment): string {
+  const raw = readTrimmed(source, 'APP_BASE_URL') ?? 'http://localhost:3000';
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new ConfigurationError('APP_BASE_URL must be a valid HTTP/HTTPS origin URL.', {
+      key: 'APP_BASE_URL',
+      received: raw,
+    });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ConfigurationError(
+      `Unsupported APP_BASE_URL protocol '${parsed.protocol}'. Expected http: or https:.`,
+      { key: 'APP_BASE_URL' },
+    );
+  }
+  if (parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    return `${parsed.protocol}//${parsed.host}`;
+  }
+  if (!parsed.host) {
+    throw new ConfigurationError('APP_BASE_URL must include a hostname.', {
+      key: 'APP_BASE_URL',
+      env,
+    });
+  }
+  return `${parsed.protocol}//${parsed.host}`;
+}
+
+function parseRedisUrl(source: ServerRawEnvSource, env: ServerEnvironment): string | null {
+  const raw = readTrimmed(source, 'REDIS_URL');
+  if (!raw) {
+    if (STRICT_TLS_ENVIRONMENTS.has(env)) {
+      throw new ConfigurationError(
+        `REDIS_URL is required when NODE_ENV='${env}'. Shared Redis cache, event bus, rate limiting, and BullMQ queues cannot fall back to in-memory adapters.`,
+        { key: 'REDIS_URL', env },
+      );
+    }
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new ConfigurationError('REDIS_URL must be a valid Redis connection URI.', {
+      key: 'REDIS_URL',
+    });
+  }
+
+  if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') {
+    throw new ConfigurationError(
+      `Unsupported REDIS_URL protocol '${parsed.protocol}'. Expected redis: or rediss:.`,
+      { key: 'REDIS_URL' },
+    );
+  }
+
+  if (!parsed.hostname) {
+    throw new ConfigurationError('REDIS_URL must include a valid Redis host.', {
+      key: 'REDIS_URL',
+    });
+  }
+
+  return raw;
+}
+
 /**
  * Parses and validates server runtime configuration with fail-fast guarantees.
- * Production and staging require a valid PostgreSQL DATABASE_URL with verified TLS;
- * silent in-memory fallback is strictly restricted to development and test environments.
+ * Production and staging require a valid PostgreSQL DATABASE_URL with verified TLS
+ * and a valid REDIS_URL; silent in-memory fallback is strictly restricted to development and test environments.
  */
 export function parseServerConfig(source: ServerRawEnvSource = process.env): ServerRuntimeConfig {
   const rawEnv = readTrimmed(source, 'NODE_ENV') ?? ServerEnvironment.DEVELOPMENT;
@@ -343,9 +452,16 @@ export function parseServerConfig(source: ServerRawEnvSource = process.env): Ser
     );
   }
 
-  const redisUrl = readTrimmed(source, 'REDIS_URL') ?? null;
+  const redisUrl = parseRedisUrl(source, env);
   const storageBackend: PersistenceBackend = databaseUrl ? 'postgres' : 'memory';
   const logLevel = env === ServerEnvironment.PRODUCTION ? LogLevel.INFO : LogLevel.DEBUG;
+  const trustProxy = parseTrustProxy(source);
+  const appBaseUrl = parseAppBaseUrl(source, env);
+  const rawCookieSecure = readTrimmed(source, 'COOKIE_SECURE');
+  const cookieSecureOverride =
+    rawCookieSecure?.toLowerCase() === 'auto'
+      ? null
+      : (parseBooleanFlag(source, 'COOKIE_SECURE') ?? null);
 
   return Object.freeze({
     env,
@@ -355,5 +471,9 @@ export function parseServerConfig(source: ServerRawEnvSource = process.env): Ser
     redisUrl,
     storageBackend,
     isProduction: env === ServerEnvironment.PRODUCTION,
+    isStrictProduction: STRICT_TLS_ENVIRONMENTS.has(env),
+    trustProxy,
+    appBaseUrl,
+    cookieSecureOverride,
   });
 }

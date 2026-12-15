@@ -7,23 +7,89 @@ import type { AuthService } from '../../application/services/auth.service.ts';
 import { assertCan, type AuthenticatedActor, type Permission } from '../../domain/auth/rbac.ts';
 import {
   AuthenticationError,
+  AuthorizationError,
   RateLimitError,
   normalizeError,
 } from '../../domain/errors/app-error.ts';
 import { serializeHttpError } from '../http/error-mapper.ts';
 
+export const SESSION_COOKIE_NAME = 'octa_session';
+
 export interface PlatformRequest extends Request {
   correlationId: string;
   actor: AuthenticatedActor | null;
   bearerToken: string | null;
+  authSource: 'bearer' | 'cookie' | null;
 }
 
 function getClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0]?.trim() ?? 'unknown';
+  // Rely exclusively on Express req.ip (governed by configured `trust proxy`), never raw X-Forwarded-For headers
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function parseCookieHeader(header: string | undefined, name: string): string | null {
+  if (!header) {
+    return null;
   }
-  return req.ip || 'unknown';
+  const pairs = header.split(';');
+  for (const pair of pairs) {
+    const eqIndex = pair.indexOf('=');
+    if (eqIndex <= 0) {
+      continue;
+    }
+    const key = pair.slice(0, eqIndex).trim();
+    if (key === name) {
+      const rawVal = pair.slice(eqIndex + 1).trim();
+      try {
+        return decodeURIComponent(rawVal);
+      } catch {
+        return rawVal;
+      }
+    }
+  }
+  return null;
+}
+
+function shouldUseSecureCookie(
+  req: Request,
+  appBaseUrl: string,
+  cookieSecureOverride: boolean | null,
+): boolean {
+  if (cookieSecureOverride !== null) {
+    return cookieSecureOverride;
+  }
+  return req.secure || appBaseUrl.startsWith('https://');
+}
+
+export function setSessionCookie(
+  req: Request,
+  res: Response,
+  token: string,
+  expiresAtIso: string,
+  opts: { readonly appBaseUrl: string; readonly cookieSecureOverride: boolean | null },
+): void {
+  const expiresMs = Date.parse(expiresAtIso);
+  const maxAgeMs = Number.isFinite(expiresMs) ? Math.max(0, expiresMs - Date.now()) : 86_400_000;
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: shouldUseSecureCookie(req, opts.appBaseUrl, opts.cookieSecureOverride),
+    path: '/api',
+    maxAge: maxAgeMs,
+  });
+}
+
+export function clearSessionCookie(
+  req: Request,
+  res: Response,
+  opts: { readonly appBaseUrl: string; readonly cookieSecureOverride: boolean | null },
+): void {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: shouldUseSecureCookie(req, opts.appBaseUrl, opts.cookieSecureOverride),
+    path: '/api',
+  });
 }
 
 export function correlationIdMiddleware(req: Request, res: Response, next: NextFunction): void {
@@ -36,6 +102,7 @@ export function correlationIdMiddleware(req: Request, res: Response, next: NextF
   typed.correlationId = correlationId;
   typed.actor = null;
   typed.bearerToken = null;
+  typed.authSource = null;
   res.setHeader('X-Correlation-Id', correlationId);
   next();
 }
@@ -111,13 +178,126 @@ export function createAttachSessionMiddleware(authService: AuthService) {
           const actor = await authService.authenticateBearerToken(token);
           typed.actor = actor;
           typed.bearerToken = actor ? token : null;
+          typed.authSource = actor ? 'bearer' : null;
         } catch (error) {
           next(error);
           return;
         }
       }
+      next();
+      return;
+    }
+
+    const cookieToken = parseCookieHeader(req.headers.cookie, SESSION_COOKIE_NAME);
+    if (cookieToken && cookieToken.length > 0) {
+      try {
+        const actor = await authService.authenticateBearerToken(cookieToken);
+        typed.actor = actor;
+        typed.bearerToken = actor ? cookieToken : null;
+        typed.authSource = actor ? 'cookie' : null;
+      } catch (error) {
+        next(error);
+        return;
+      }
     }
     next();
+  };
+}
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export function createCsrfProtectionMiddleware(appBaseUrl: string) {
+  let configuredOrigin = 'http://localhost:3000';
+  try {
+    configuredOrigin = new URL(appBaseUrl).origin;
+  } catch {
+    configuredOrigin = 'http://localhost:3000';
+  }
+
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!MUTATING_METHODS.has(req.method.toUpperCase())) {
+      next();
+      return;
+    }
+    const typed = req as PlatformRequest;
+    const hasSessionCookie =
+      typed.authSource === 'cookie' ||
+      parseCookieHeader(req.headers.cookie, SESSION_COOKIE_NAME) !== null;
+
+    // Pure Bearer API calls without session cookies or webhook endpoints without cookies are exempt.
+    if (!hasSessionCookie || typed.authSource === 'bearer') {
+      next();
+      return;
+    }
+
+    const secFetchSite = req.headers['sec-fetch-site'];
+    if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {
+      next(
+        new AuthorizationError('Cross-site state-changing request rejected.', typed.correlationId),
+      );
+      return;
+    }
+
+    const allowedOrigins = new Set<string>([configuredOrigin]);
+    const hostHeader = req.get('host');
+    if (hostHeader) {
+      allowedOrigins.add(`${req.protocol}://${hostHeader}`);
+    }
+
+    const originHeader = req.headers.origin;
+    if (typeof originHeader === 'string' && originHeader.length > 0) {
+      try {
+        const normalized = new URL(originHeader).origin;
+        if (!allowedOrigins.has(normalized)) {
+          next(
+            new AuthorizationError(
+              'Invalid request origin for cookie session.',
+              typed.correlationId,
+            ),
+          );
+          return;
+        }
+        next();
+        return;
+      } catch {
+        next(new AuthorizationError('Malformed Origin header.', typed.correlationId));
+        return;
+      }
+    }
+
+    const refererHeader = req.headers.referer;
+    if (typeof refererHeader === 'string' && refererHeader.length > 0) {
+      try {
+        const normalized = new URL(refererHeader).origin;
+        if (!allowedOrigins.has(normalized)) {
+          next(
+            new AuthorizationError(
+              'Invalid request referer for cookie session.',
+              typed.correlationId,
+            ),
+          );
+          return;
+        }
+        next();
+        return;
+      } catch {
+        next(new AuthorizationError('Malformed Referer header.', typed.correlationId));
+        return;
+      }
+    }
+
+    const requestedWith = req.headers['x-requested-with'];
+    if (typeof requestedWith === 'string' && requestedWith.trim().length > 0) {
+      next();
+      return;
+    }
+
+    next(
+      new AuthorizationError(
+        'Missing CSRF validation headers for cookie-authenticated mutation.',
+        typed.correlationId,
+      ),
+    );
   };
 }
 

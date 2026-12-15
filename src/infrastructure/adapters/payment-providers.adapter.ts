@@ -5,10 +5,16 @@ import type {
   PaymentInitResponse,
   PaymentProviderAdapter,
   PaymentProviderRegistry,
+  ProviderTransactionVerification,
 } from '../../application/ports/billing.port.ts';
 import type { Logger } from '../../application/ports/logger.port.ts';
 import type { PaymentProviderKey } from '../../domain/billing/entities.ts';
-import { ValidationError } from '../../domain/errors/app-error.ts';
+import {
+  AuthorizationError,
+  ConfigurationError,
+  ExternalServiceError,
+  ValidationError,
+} from '../../domain/errors/app-error.ts';
 
 function timingSafeHexEquals(a: string, b: string): boolean {
   const bufA = Buffer.from(a.toLowerCase(), 'utf8');
@@ -19,24 +25,37 @@ function timingSafeHexEquals(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function defaultStrictProduction(): boolean {
+  const env = process.env.NODE_ENV?.trim().toLowerCase();
+  return env === 'production' || env === 'staging';
+}
+
 /**
  * Paystack Payment Adapter (Adapter Pattern).
- * Uses real Paystack Initialize API when PAYSTACK_SECRET_KEY is configured, and
+ * Uses real Paystack Initialize & Verify APIs when PAYSTACK_SECRET_KEY is configured, and
  * validates x-paystack-signature using HMAC-SHA512 + timingSafeEqual.
+ * Never falls back to dev-sandbox secrets in production/staging.
  */
 export class PaystackAdapter implements PaymentProviderAdapter {
   public readonly providerKey = 'paystack' as const;
   private readonly secretKey: string;
   private readonly webhookSecret: string;
+  private readonly strictProduction: boolean;
   private readonly logger: Logger;
 
-  constructor(logger: Logger) {
+  constructor(logger: Logger, strictProduction = defaultStrictProduction()) {
+    this.strictProduction = strictProduction;
     this.secretKey = process.env.PAYSTACK_SECRET_KEY?.trim() ?? '';
+    const configuredWebhookSecret = process.env.PAYSTACK_WEBHOOK_SECRET?.trim() ?? '';
     this.webhookSecret =
-      process.env.PAYSTACK_WEBHOOK_SECRET?.trim() ||
+      configuredWebhookSecret ||
       this.secretKey ||
-      'dev-sandbox-paystack-webhook-secret';
+      (this.strictProduction ? '' : 'dev-sandbox-paystack-webhook-secret');
     this.logger = logger;
+  }
+
+  public isLiveConfigured(): boolean {
+    return Boolean(this.secretKey);
   }
 
   public async initializeTransaction(request: PaymentInitRequest): Promise<PaymentInitResponse> {
@@ -50,6 +69,7 @@ export class PaystackAdapter implements PaymentProviderAdapter {
         body: JSON.stringify({
           email: request.email,
           amount: request.amountNgnKobo,
+          currency: 'NGN',
           reference: request.reference,
           callback_url: request.callbackUrl,
           metadata: request.metadata,
@@ -72,6 +92,13 @@ export class PaystackAdapter implements PaymentProviderAdapter {
       };
     }
 
+    if (this.strictProduction) {
+      throw new ConfigurationError(
+        'PAYSTACK_SECRET_KEY is required to initialize Paystack checkout in production/staging.',
+        { key: 'PAYSTACK_SECRET_KEY' },
+      );
+    }
+
     return {
       providerReference: request.reference,
       authorizationUrl: `${request.callbackUrl}?provider=paystack&reference=${encodeURIComponent(request.reference)}`,
@@ -84,7 +111,7 @@ export class PaystackAdapter implements PaymentProviderAdapter {
     headers: Readonly<Record<string, string | undefined>>,
   ): boolean {
     const signature = headers['x-paystack-signature'] ?? '';
-    if (!signature) {
+    if (!signature || !this.webhookSecret) {
       return false;
     }
     const expected = crypto.createHmac('sha512', this.webhookSecret).update(rawBody).digest('hex');
@@ -98,6 +125,7 @@ export class PaystackAdapter implements PaymentProviderAdapter {
         id?: string | number;
         reference?: string;
         amount?: number;
+        currency?: string;
         status?: string;
         metadata?: Record<string, unknown>;
       };
@@ -122,30 +150,77 @@ export class PaystackAdapter implements PaymentProviderAdapter {
       isSuccessfulCharge:
         eventType === 'charge.success' && (data.status ?? 'success') === 'success',
       amountNgnKobo: typeof data.amount === 'number' ? data.amount : null,
+      currency: typeof data.currency === 'string' ? data.currency.toUpperCase() : null,
       metadata: data.metadata ?? {},
     };
   }
 
+  public async verifyTransaction(
+    providerReference: string,
+  ): Promise<ProviderTransactionVerification> {
+    if (!this.secretKey) {
+      throw new ConfigurationError('PAYSTACK_SECRET_KEY is not configured for live verification.');
+    }
+    const response = await fetch(
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(providerReference)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.secretKey}`,
+        },
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new ExternalServiceError(
+        'PaystackVerify',
+        `HTTP ${response.status}: ${errorText.slice(0, 200)}`,
+      );
+    }
+    const body = (await response.json()) as {
+      status?: boolean;
+      data?: { status?: string; amount?: number; currency?: string };
+    };
+    const status = body.data?.status ?? 'unknown';
+    return {
+      verified: Boolean(body.status) && status.toLowerCase() === 'success',
+      amountNgnKobo: typeof body.data?.amount === 'number' ? body.data.amount : null,
+      currency: typeof body.data?.currency === 'string' ? body.data.currency.toUpperCase() : null,
+      status,
+    };
+  }
+
   public computeSandboxSignature(rawBody: string): string {
+    if (this.strictProduction || !this.webhookSecret) {
+      throw new AuthorizationError('Sandbox webhook signatures are disabled in this environment.');
+    }
     return crypto.createHmac('sha512', this.webhookSecret).update(rawBody).digest('hex');
   }
 }
 
 /**
  * Flutterwave Payment Adapter (Adapter Pattern).
- * Uses verif-hash constant-time comparison for webhook authenticity.
+ * Uses verif-hash constant-time comparison and live verify_by_reference verification.
  */
 export class FlutterwaveAdapter implements PaymentProviderAdapter {
   public readonly providerKey = 'flutterwave' as const;
   private readonly secretKey: string;
   private readonly webhookHash: string;
+  private readonly strictProduction: boolean;
   private readonly logger: Logger;
 
-  constructor(logger: Logger) {
+  constructor(logger: Logger, strictProduction = defaultStrictProduction()) {
+    this.strictProduction = strictProduction;
     this.secretKey = process.env.FLUTTERWAVE_SECRET_KEY?.trim() ?? '';
     this.webhookHash =
-      process.env.FLUTTERWAVE_WEBHOOK_HASH?.trim() || 'dev-sandbox-flutterwave-verif-hash';
+      process.env.FLUTTERWAVE_WEBHOOK_HASH?.trim() ||
+      (this.strictProduction ? '' : 'dev-sandbox-flutterwave-verif-hash');
     this.logger = logger;
+  }
+
+  public isLiveConfigured(): boolean {
+    return Boolean(this.secretKey);
   }
 
   public async initializeTransaction(request: PaymentInitRequest): Promise<PaymentInitResponse> {
@@ -178,6 +253,13 @@ export class FlutterwaveAdapter implements PaymentProviderAdapter {
       };
     }
 
+    if (this.strictProduction) {
+      throw new ConfigurationError(
+        'FLUTTERWAVE_SECRET_KEY is required to initialize Flutterwave checkout in production/staging.',
+        { key: 'FLUTTERWAVE_SECRET_KEY' },
+      );
+    }
+
     return {
       providerReference: request.reference,
       authorizationUrl: `${request.callbackUrl}?provider=flutterwave&reference=${encodeURIComponent(request.reference)}`,
@@ -190,7 +272,7 @@ export class FlutterwaveAdapter implements PaymentProviderAdapter {
     headers: Readonly<Record<string, string | undefined>>,
   ): boolean {
     const incomingHash = headers['verif-hash'] ?? '';
-    if (!incomingHash) {
+    if (!incomingHash || !this.webhookHash) {
       return false;
     }
     return timingSafeHexEquals(this.webhookHash, incomingHash);
@@ -203,6 +285,7 @@ export class FlutterwaveAdapter implements PaymentProviderAdapter {
         id?: string | number;
         tx_ref?: string;
         amount?: number;
+        currency?: string;
         status?: string;
         meta?: Record<string, unknown>;
       };
@@ -227,11 +310,54 @@ export class FlutterwaveAdapter implements PaymentProviderAdapter {
       isSuccessfulCharge:
         eventType === 'charge.completed' && (data.status ?? '').toLowerCase() === 'successful',
       amountNgnKobo: typeof data.amount === 'number' ? Math.round(data.amount * 100) : null,
+      currency: typeof data.currency === 'string' ? data.currency.toUpperCase() : null,
       metadata: data.meta ?? {},
     };
   }
 
+  public async verifyTransaction(
+    providerReference: string,
+  ): Promise<ProviderTransactionVerification> {
+    if (!this.secretKey) {
+      throw new ConfigurationError(
+        'FLUTTERWAVE_SECRET_KEY is not configured for live verification.',
+      );
+    }
+    const response = await fetch(
+      `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(providerReference)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.secretKey}`,
+        },
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new ExternalServiceError(
+        'FlutterwaveVerify',
+        `HTTP ${response.status}: ${errorText.slice(0, 200)}`,
+      );
+    }
+    const body = (await response.json()) as {
+      status?: string;
+      data?: { status?: string; amount?: number; currency?: string };
+    };
+    const status = body.data?.status ?? 'unknown';
+    return {
+      verified: body.status === 'success' && status.toLowerCase() === 'successful',
+      amountNgnKobo:
+        typeof body.data?.amount === 'number' ? Math.round(body.data.amount * 100) : null,
+      currency: typeof body.data?.currency === 'string' ? body.data.currency.toUpperCase() : null,
+      status,
+    };
+  }
+
   public getSandboxVerifHash(): string {
+    if (this.strictProduction || !this.webhookHash) {
+      throw new AuthorizationError('Sandbox webhook signatures are disabled in this environment.');
+    }
     return this.webhookHash;
   }
 }
@@ -242,10 +368,12 @@ export class FlutterwaveAdapter implements PaymentProviderAdapter {
 export class PaymentProviderFactory implements PaymentProviderRegistry {
   private readonly paystack: PaystackAdapter;
   private readonly flutterwave: FlutterwaveAdapter;
+  private readonly strictProduction: boolean;
 
-  constructor(logger: Logger) {
-    this.paystack = new PaystackAdapter(logger);
-    this.flutterwave = new FlutterwaveAdapter(logger);
+  constructor(logger: Logger, strictProduction = defaultStrictProduction()) {
+    this.strictProduction = strictProduction;
+    this.paystack = new PaystackAdapter(logger, strictProduction);
+    this.flutterwave = new FlutterwaveAdapter(logger, strictProduction);
   }
 
   public getProvider(key: PaymentProviderKey): PaymentProviderAdapter {
@@ -256,6 +384,10 @@ export class PaymentProviderFactory implements PaymentProviderRegistry {
       return this.flutterwave;
     }
     throw new ValidationError(`Unsupported payment provider: ${String(key)}`);
+  }
+
+  public isSandboxAllowed(): boolean {
+    return !this.strictProduction;
   }
 
   public getPaystackSandboxSignature(rawBody: string): string {

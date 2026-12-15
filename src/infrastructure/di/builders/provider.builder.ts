@@ -4,22 +4,32 @@ import type { CachePort } from '../../../application/ports/cache.port.ts';
 import type { EventBus } from '../../../application/ports/event-bus.port.ts';
 import type {
   AiClassifierPort,
+  DocumentStoragePort,
   OcrProviderPort,
 } from '../../../application/ports/extraction.ports.ts';
-import type { JobQueuePort } from '../../../application/ports/job-queue.port.ts';
+import type {
+  JobDeadLetterRepository,
+  JobQueuePort,
+} from '../../../application/ports/job-queue.port.ts';
 import type { Logger } from '../../../application/ports/logger.port.ts';
 import type { CloudinaryMediaPort } from '../../../application/ports/media.port.ts';
 import type { NotificationProviderPort } from '../../../application/ports/notifications.port.ts';
 import type { QueueBackend } from '../../../application/ports/runtime.port.ts';
 import { CloudinaryMediaAdapter } from '../../adapters/cloudinary-media.adapter.ts';
+import {
+  FilesystemDocumentStorageAdapter,
+  InMemoryDocumentStorageAdapter,
+} from '../../adapters/document-storage.adapter.ts';
 import { ResendEmailAdapter } from '../../adapters/email-provider.adapter.ts';
 import { GeminiClassifierAdapter } from '../../adapters/gemini-classifier.adapter.ts';
 import { LayoutOcrAdapter } from '../../adapters/layout-ocr.adapter.ts';
 import { PaymentProviderFactory } from '../../adapters/payment-providers.adapter.ts';
 import { PythonAnalyticsHttpAdapter } from '../../adapters/python-analytics.adapter.ts';
+import { RedisVersionedCache } from '../../cache/redis-versioned-cache.ts';
 import { VersionedMemoryCache } from '../../cache/versioned-memory-cache.ts';
 import type { ServerRuntimeConfig } from '../../config/server-env.ts';
 import { InMemoryEventBus } from '../../events/in-memory-event-bus.ts';
+import { RedisEventBus } from '../../events/redis-event-bus.ts';
 import { ConsoleLogger } from '../../logging/console-logger.ts';
 import { StructuredErrorMonitor } from '../../monitoring/error-monitor.ts';
 import { MetricsRegistry } from '../../monitoring/metrics-registry.ts';
@@ -39,35 +49,45 @@ export interface ProviderBundle {
   readonly mediaAdapter: CloudinaryMediaPort;
   readonly aiClassifier: AiClassifierPort;
   readonly ocrProvider: OcrProviderPort;
+  readonly documentStorage: DocumentStoragePort;
   readonly queueBackend: QueueBackend;
+  close(): Promise<void>;
 }
 
-export function buildExternalProviders(config: ServerRuntimeConfig): ProviderBundle {
+export function buildExternalProviders(
+  config: ServerRuntimeConfig,
+  deadLetterRepo?: JobDeadLetterRepository,
+): ProviderBundle {
   const logger = new ConsoleLogger(config.logLevel, {
     service: 'api',
     env: config.env,
   });
   const metrics = new MetricsRegistry();
   const errorMonitor = new StructuredErrorMonitor(logger);
-  const eventBus = new InMemoryEventBus(logger, () => metrics.recordDomainEvent());
-  const cache = new VersionedMemoryCache(1000);
 
-  const useRedis = Boolean(
-    config.redisUrl &&
-    (config.redisUrl.startsWith('redis://') || config.redisUrl.startsWith('rediss://')),
-  );
+  const redisUrl = config.redisUrl;
+  const redisCache = redisUrl ? new RedisVersionedCache(redisUrl, logger) : null;
+  const redisBus = redisUrl
+    ? new RedisEventBus(redisUrl, logger, () => metrics.recordDomainEvent())
+    : null;
 
-  const jobQueue: JobQueuePort =
-    useRedis && config.redisUrl
-      ? new BullMqJobQueueAdapter(config.redisUrl, logger)
-      : new InProcessJobQueueAdapter(logger);
+  const eventBus: EventBus =
+    redisBus ?? new InMemoryEventBus(logger, () => metrics.recordDomainEvent());
+  const cache: CachePort = redisCache ?? new VersionedMemoryCache(1000);
+  const jobQueue: JobQueuePort = redisUrl
+    ? new BullMqJobQueueAdapter(redisUrl, logger, deadLetterRepo)
+    : new InProcessJobQueueAdapter(logger, deadLetterRepo);
 
-  const paymentProviders = new PaymentProviderFactory(logger);
+  const paymentProviders = new PaymentProviderFactory(logger, config.isStrictProduction);
   const analyticsPipeline = new PythonAnalyticsHttpAdapter(logger);
-  const emailProvider = new ResendEmailAdapter(logger);
+  const emailProvider = new ResendEmailAdapter(logger, config.isStrictProduction);
   const mediaAdapter = new CloudinaryMediaAdapter();
   const aiClassifier = new GeminiClassifierAdapter();
   const ocrProvider = new LayoutOcrAdapter();
+  const documentStorage: DocumentStoragePort =
+    config.storageBackend === 'postgres'
+      ? new FilesystemDocumentStorageAdapter()
+      : new InMemoryDocumentStorageAdapter();
 
   return {
     logger,
@@ -82,6 +102,14 @@ export function buildExternalProviders(config: ServerRuntimeConfig): ProviderBun
     mediaAdapter,
     aiClassifier,
     ocrProvider,
+    documentStorage,
     queueBackend: jobQueue.backend,
+    async close() {
+      await jobQueue.close();
+      await Promise.all([
+        redisBus ? redisBus.close() : Promise.resolve(),
+        redisCache ? redisCache.close() : Promise.resolve(),
+      ]);
+    },
   };
 }

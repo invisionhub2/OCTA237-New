@@ -233,6 +233,9 @@ async function seed(): Promise<void> {
     if (!subjectInfo) {
       continue;
     }
+    const seededQuestionCount = INITIAL_JAMB_QUESTIONS.filter(
+      (q) => q.subjectCode === subjectDef.code,
+    ).length;
     const slug = `${subjectDef.code.toLowerCase()}-utme-mock-1`;
     const existingCfg = await db
       .select({ id: examConfigs.id })
@@ -246,7 +249,7 @@ async function seed(): Promise<void> {
         subjectId: subjectInfo.id,
         mode: 'timed_mock',
         durationSeconds: 1800,
-        questionCount: 10,
+        questionCount: Math.max(1, Math.min(10, seededQuestionCount)),
         passMarkPercent: 50,
         topicFilterIds: [],
         isDeterministicSeeded: true,

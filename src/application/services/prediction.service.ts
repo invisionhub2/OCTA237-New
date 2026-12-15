@@ -1,5 +1,10 @@
 import { assertCan, Permission, type AuthenticatedActor } from '../../domain/auth/rbac.ts';
-import { AuthorizationError, NotFoundError } from '../../domain/errors/app-error.ts';
+import {
+  AuthorizationError,
+  ConflictError,
+  NotFoundError,
+  ValidationError,
+} from '../../domain/errors/app-error.ts';
 import type { PredictionRun, PredictionRunDetail } from '../../domain/predictions/entities.ts';
 import {
   engineerTopicFeatures,
@@ -64,7 +69,6 @@ export class PredictionService {
     return this.executePredictionInternal(actor, {
       subjectId,
       strategyKey: 'calibrated_logistic_ensemble',
-      targetExamYear: 2026,
       randomSeed: 42,
       correlationId,
     });
@@ -93,7 +97,7 @@ export class PredictionService {
     return this.executePredictionInternal(actor, {
       subjectId: input.subjectId,
       strategyKey: input.strategyKey,
-      targetExamYear: input.targetExamYear ?? 2026,
+      targetExamYear: input.targetExamYear,
       randomSeed: input.randomSeed ?? 42,
       correlationId,
     });
@@ -104,7 +108,7 @@ export class PredictionService {
     params: {
       readonly subjectId: string;
       readonly strategyKey: PredictionStrategyKey;
-      readonly targetExamYear: number;
+      readonly targetExamYear?: number;
       readonly randomSeed: number;
       readonly correlationId?: string;
     },
@@ -119,6 +123,26 @@ export class PredictionService {
       params.subjectId,
       params.correlationId,
     );
+    if (
+      analyticsDetail.topicMetrics.length === 0 ||
+      analyticsDetail.dataset.totalObservedQuestions <= 0
+    ) {
+      throw new ConflictError(
+        `Cannot generate predictions for '${subject.code}': dataset '${analyticsDetail.dataset.datasetVersion}' contains zero topic observations.`,
+        undefined,
+        params.correlationId,
+      );
+    }
+
+    const resolvedTargetExamYear = params.targetExamYear ?? analyticsDetail.dataset.maxYear + 1;
+    if (resolvedTargetExamYear <= analyticsDetail.dataset.minYear) {
+      throw new ValidationError(
+        `Target exam year (${resolvedTargetExamYear}) must be greater than earliest dataset observation year (${analyticsDetail.dataset.minYear}).`,
+        undefined,
+        params.correlationId,
+      );
+    }
+
     const publishedSyllabus = await this.syllabusRepo.findPublishedVersion(params.subjectId);
     const topics = publishedSyllabus
       ? await this.syllabusRepo.listTopicsByVersion(publishedSyllabus.id)
@@ -131,7 +155,7 @@ export class PredictionService {
     const rawFeatures = engineerTopicFeatures({
       metrics: analyticsDetail.topicMetrics,
       syllabusWeightByTopicId,
-      cutoffYear: params.targetExamYear - 1,
+      cutoffYear: resolvedTargetExamYear - 1,
     });
     const normalized = normalizeTopicFeatures(rawFeatures);
     const scored = strategy.scoreAndCalibrate(normalized);
@@ -179,7 +203,7 @@ export class PredictionService {
         subjectCode: subject.code,
         datasetId: analyticsDetail.dataset.id,
         datasetVersion: analyticsDetail.dataset.datasetVersion,
-        targetExamYear: params.targetExamYear,
+        targetExamYear: resolvedTargetExamYear,
         strategyKey: params.strategyKey,
         modelVersion: strategy.modelVersion,
         randomSeed: params.randomSeed,

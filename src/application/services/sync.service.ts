@@ -176,7 +176,60 @@ export class OfflineSyncService {
           serverVersion: graded.session.lockVersion,
           conflictReason: null,
         });
-      } else {
+      } else if (op.operationType === 'STUDY_NOTE_UPSERT') {
+        const title =
+          typeof op.payload.title === 'string' ? op.payload.title.trim().slice(0, 200) : '';
+        const content =
+          typeof op.payload.content === 'string' ? op.payload.content.slice(0, 20_000) : '';
+        const subjectId =
+          typeof op.payload.subjectId === 'string' && op.payload.subjectId.trim()
+            ? op.payload.subjectId.trim()
+            : null;
+        const topicId =
+          typeof op.payload.topicId === 'string' && op.payload.topicId.trim()
+            ? op.payload.topicId.trim()
+            : null;
+
+        const existingNote = await this.syncRepo.findStudyNote(actor.id, op.entityId);
+        const conflict = evaluateVersionConflict({
+          baseVersion: op.baseVersion,
+          currentServerVersion: existingNote?.lockVersion ?? null,
+          isImmutableOnServer: false,
+        });
+
+        if (conflict.hasConflict && existingNote) {
+          conflictCount += 1;
+          await this.syncRepo.saveReceipt({
+            userId: actor.id,
+            operationId: op.operationId,
+            operationType: op.operationType,
+            entityId: op.entityId,
+            status: 'CONFLICT',
+            serverVersion: existingNote.lockVersion,
+          });
+          outcomes.push({
+            operationId: op.operationId,
+            entityId: op.entityId,
+            status: 'CONFLICT',
+            serverVersion: existingNote.lockVersion,
+            conflictReason: conflict.reason,
+            serverRecord: {
+              title: existingNote.title,
+              content: existingNote.content,
+              lockVersion: existingNote.lockVersion,
+            },
+          });
+          continue;
+        }
+
+        const savedNote = await this.syncRepo.upsertStudyNote({
+          userId: actor.id,
+          noteKey: op.entityId,
+          subjectId,
+          topicId,
+          title,
+          content,
+        });
         acceptedCount += 1;
         await this.syncRepo.saveReceipt({
           userId: actor.id,
@@ -184,14 +237,30 @@ export class OfflineSyncService {
           operationType: op.operationType,
           entityId: op.entityId,
           status: 'ACCEPTED',
-          serverVersion: op.baseVersion + 1,
+          serverVersion: savedNote.lockVersion,
         });
         outcomes.push({
           operationId: op.operationId,
           entityId: op.entityId,
           status: 'ACCEPTED',
-          serverVersion: op.baseVersion + 1,
+          serverVersion: savedNote.lockVersion,
           conflictReason: null,
+        });
+      } else {
+        await this.syncRepo.saveReceipt({
+          userId: actor.id,
+          operationId: op.operationId,
+          operationType: op.operationType,
+          entityId: op.entityId,
+          status: 'REJECTED',
+          serverVersion: null,
+        });
+        outcomes.push({
+          operationId: op.operationId,
+          entityId: op.entityId,
+          status: 'REJECTED',
+          serverVersion: null,
+          conflictReason: `Unsupported offline sync operationType '${String(op.operationType)}'.`,
         });
       }
     }
@@ -210,5 +279,10 @@ export class OfflineSyncService {
     });
 
     return { outcomes, serverEntitlements };
+  }
+
+  public async listStudyNotes(actor: AuthenticatedActor, correlationId?: string) {
+    assertCan(actor, Permission.OFFLINE_SYNC, correlationId);
+    return this.syncRepo.listStudyNotes(actor.id, 100);
   }
 }

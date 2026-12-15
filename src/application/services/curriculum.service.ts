@@ -185,7 +185,7 @@ export class CurriculumService {
       );
     }
 
-    this.invalidateSubjectCache(subjectId);
+    await this.invalidateSubjectCache(subjectId);
 
     await this.auditLogs.append({
       actorId: actor.id,
@@ -236,11 +236,13 @@ export class CurriculumService {
       }
     }
 
-    const nsVersion = this.cache.getNamespaceVersion(`${CACHE_NS_SYLLABUS}:${version.subjectId}`);
+    const nsVersion = await this.cache.getNamespaceVersion(
+      `${CACHE_NS_SYLLABUS}:${version.subjectId}`,
+    );
     const cacheKey = `${CACHE_NS_SYLLABUS}:${version.subjectId}:v${nsVersion}:${version.id}`;
 
     if (version.status !== SyllabusVersionStatus.DRAFT) {
-      const cached = this.cache.get<SyllabusTreeResponse>(cacheKey);
+      const cached = await this.cache.get<SyllabusTreeResponse>(cacheKey);
       if (cached !== undefined) {
         return cached;
       }
@@ -264,7 +266,7 @@ export class CurriculumService {
     };
 
     if (version.status !== SyllabusVersionStatus.DRAFT) {
-      this.cache.set(cacheKey, payload, PUBLISHED_TREE_CACHE_TTL_MS);
+      await this.cache.set(cacheKey, payload, PUBLISHED_TREE_CACHE_TTL_MS);
     }
 
     return payload;
@@ -593,7 +595,7 @@ export class CurriculumService {
       expectedLockVersion,
     });
 
-    this.invalidateSubjectCache(version.subjectId);
+    await this.invalidateSubjectCache(version.subjectId);
 
     await this.auditLogs.append({
       actorId: actor.id,
@@ -633,8 +635,8 @@ export class CurriculumService {
     return published;
   }
 
-  private invalidateSubjectCache(subjectId: string): void {
-    this.cache.bumpNamespaceVersion(`${CACHE_NS_SYLLABUS}:${subjectId}`);
-    this.cache.deleteByPrefix(`${CACHE_NS_SYLLABUS}:${subjectId}:`);
+  private async invalidateSubjectCache(subjectId: string): Promise<void> {
+    await this.cache.bumpNamespaceVersion(`${CACHE_NS_SYLLABUS}:${subjectId}`);
+    await this.cache.deleteByPrefix(`${CACHE_NS_SYLLABUS}:${subjectId}:`);
   }
 }

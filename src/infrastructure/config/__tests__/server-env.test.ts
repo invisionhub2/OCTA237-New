@@ -44,10 +44,11 @@ describe('Server runtime persistence configuration enforcement', () => {
     );
   });
 
-  it('accepts valid PostgreSQL connection URIs in production and staging with strict TLS defaults', () => {
+  it('accepts valid PostgreSQL and Redis connection URIs in production and staging with strict TLS defaults', () => {
     const config = parseServerConfig({
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/postgres',
+      REDIS_URL: 'rediss://default:secret@redis.example.com:6379',
     });
     assert.equal(config.env, ServerEnvironment.PRODUCTION);
     assert.equal(config.storageBackend, 'postgres');
@@ -55,6 +56,28 @@ describe('Server runtime persistence configuration enforcement', () => {
     assert.equal(config.database?.tls.enabled, true);
     assert.equal(config.database?.tls.rejectUnauthorized, true);
     assert.equal(config.database?.pool.max, 10);
+    assert.equal(config.redisUrl, 'rediss://default:secret@redis.example.com:6379');
+  });
+
+  it('fails fast with ConfigurationError when production or staging omits REDIS_URL or uses invalid REDIS_URL', () => {
+    assert.throws(
+      () =>
+        parseServerConfig({
+          NODE_ENV: 'production',
+          DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/postgres',
+        }),
+      (error: unknown) => error instanceof ConfigurationError,
+    );
+
+    assert.throws(
+      () =>
+        parseServerConfig({
+          NODE_ENV: 'staging',
+          DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/postgres',
+          REDIS_URL: 'http://redis.example.com:6379',
+        }),
+      (error: unknown) => error instanceof ConfigurationError,
+    );
   });
 
   it('rejects insecure TLS settings in production and staging', () => {
@@ -64,6 +87,7 @@ describe('Server runtime persistence configuration enforcement', () => {
           parseServerConfig({
             NODE_ENV: env,
             DATABASE_URL: 'postgresql://postgres:secret@localhost:5432/postgres',
+            REDIS_URL: 'redis://redis.example.com:6379',
             DATABASE_SSL: 'false',
           }),
         (error: unknown) => error instanceof ConfigurationError,
@@ -75,6 +99,7 @@ describe('Server runtime persistence configuration enforcement', () => {
             parseServerConfig({
               NODE_ENV: env,
               DATABASE_URL: `postgresql://postgres:secret@db.example.com:5432/postgres?sslmode=${badMode}`,
+              REDIS_URL: 'redis://redis.example.com:6379',
             }),
           (error: unknown) => error instanceof ConfigurationError,
         );
@@ -86,6 +111,7 @@ describe('Server runtime persistence configuration enforcement', () => {
             NODE_ENV: env,
             DATABASE_URL:
               'postgresql://postgres:secret@db.example.com:5432/postgres?sslmode=require&uselibpqcompat=true',
+            REDIS_URL: 'redis://redis.example.com:6379',
           }),
         (error: unknown) => error instanceof ConfigurationError,
       );
@@ -125,6 +151,7 @@ describe('Server runtime persistence configuration enforcement', () => {
     const inlineCfg = buildPgPoolConfig({
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/postgres?sslmode=verify-full',
+      REDIS_URL: 'redis://redis.example.com:6379',
       DATABASE_SSL_CA: SAMPLE_PEM.replace(/\n/g, '\\n'),
       DATABASE_POOL_MAX: '25',
       DATABASE_POOL_MIN: '2',
@@ -154,6 +181,7 @@ describe('Server runtime persistence configuration enforcement', () => {
       const fileCfg = buildPgPoolConfig({
         NODE_ENV: 'staging',
         DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/postgres',
+        REDIS_URL: 'redis://redis.example.com:6379',
         DATABASE_SSL_CA_PATH: caPath,
       });
       assert.deepEqual(fileCfg.ssl, {
@@ -169,6 +197,7 @@ describe('Server runtime persistence configuration enforcement', () => {
         buildPgPoolConfig({
           NODE_ENV: 'production',
           DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/postgres',
+          REDIS_URL: 'redis://redis.example.com:6379',
           DATABASE_SSL_CA_PATH: '/nonexistent/path/ca.pem',
         }),
       (error: unknown) => error instanceof ConfigurationError,
@@ -181,6 +210,7 @@ describe('Server runtime persistence configuration enforcement', () => {
         parseServerConfig({
           NODE_ENV: 'production',
           DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/postgres',
+          REDIS_URL: 'redis://redis.example.com:6379',
           DATABASE_POOL_MAX: '4',
           DATABASE_POOL_MIN: '8',
         }),
@@ -201,9 +231,24 @@ describe('Server runtime persistence configuration enforcement', () => {
     assert.equal(result, false);
   });
 
-  it('blocks createAppContainer() in production without DATABASE_URL and builds cleanly in test', async () => {
+  it('blocks createAppContainer() in production without DATABASE_URL or REDIS_URL and builds cleanly in test', async () => {
     assert.throws(
-      () => createAppContainer({ NODE_ENV: 'production', DATABASE_URL: '' }),
+      () =>
+        createAppContainer({
+          NODE_ENV: 'production',
+          DATABASE_URL: '',
+          REDIS_URL: 'redis://redis.example.com:6379',
+        }),
+      (error: unknown) => error instanceof ConfigurationError,
+    );
+
+    assert.throws(
+      () =>
+        createAppContainer({
+          NODE_ENV: 'production',
+          DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/postgres',
+          REDIS_URL: '',
+        }),
       (error: unknown) => error instanceof ConfigurationError,
     );
 

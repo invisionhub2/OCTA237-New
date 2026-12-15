@@ -27,6 +27,7 @@ import {
 } from '../../../db/schema.ts';
 import { ConflictError, InternalError, NotFoundError } from '../../../domain/errors/app-error.ts';
 import type {
+  ExtractionContentType,
   ExtractionJob,
   ExtractionSegmentRecord,
 } from '../../../domain/extraction/entities.ts';
@@ -147,6 +148,10 @@ function mapExtractionJobRow(row: typeof extractionJobs.$inferSelect): Extractio
     idempotencyKey: row.idempotencyKey,
     contentHash: row.contentHash,
     sourceFilename: row.sourceFilename,
+    contentType: row.contentType as ExtractionContentType,
+    sourceByteSize: row.sourceByteSize,
+    pageCount: row.pageCount,
+    sourceStorageKey: row.sourceStorageKey,
     examYear: row.examYear,
     status: row.status as ExtractionJobStatus,
     totalSegments: row.totalSegments,
@@ -317,6 +322,42 @@ export class DrizzleQuestionRepository implements QuestionRepository {
       };
     } catch (error) {
       throw new InternalError('Failed to list questions.', error);
+    }
+  }
+
+  public async listAllPublishedForSubject(
+    subjectId: string,
+    topicFilterIds?: readonly string[],
+  ): Promise<readonly QuestionWithActiveVersion[]> {
+    try {
+      const publishedMatches = await this.db
+        .select({ questionId: questionVersions.questionId })
+        .from(questionVersions)
+        .where(eq(questionVersions.status, QuestionVersionStatus.PUBLISHED));
+
+      const publishedIds = Array.from(new Set(publishedMatches.map((r) => r.questionId)));
+      if (publishedIds.length === 0) {
+        return [];
+      }
+
+      const conditions = [
+        eq(questions.isActive, true),
+        eq(questions.subjectId, subjectId),
+        inArray(questions.id, publishedIds),
+      ];
+      if (topicFilterIds && topicFilterIds.length > 0) {
+        conditions.push(inArray(questions.topicId, [...topicFilterIds]));
+      }
+
+      const rows = await this.db
+        .select()
+        .from(questions)
+        .where(and(...conditions))
+        .orderBy(asc(questions.questionCode), asc(questions.id));
+
+      return this.hydrateDetails(rows, false);
+    } catch (error) {
+      throw new InternalError('Failed to list published subject questions.', error);
     }
   }
 
@@ -796,6 +837,10 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
           idempotencyKey: input.idempotencyKey,
           contentHash: input.contentHash,
           sourceFilename: input.sourceFilename,
+          contentType: input.contentType,
+          sourceByteSize: input.sourceByteSize,
+          pageCount: input.pageCount ?? 1,
+          sourceStorageKey: input.sourceStorageKey ?? null,
           examYear: input.examYear,
           status: 'queued',
           chunkSize: input.chunkSize,
@@ -819,6 +864,7 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
     readonly totalSegments?: number;
     readonly processedSegments?: number;
     readonly lastCheckpointIndex?: number;
+    readonly pageCount?: number;
     readonly attemptCount?: number;
     readonly errorMessage?: string | null;
   }): Promise<ExtractionJob> {
@@ -834,6 +880,7 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
           ...(params.lastCheckpointIndex !== undefined
             ? { lastCheckpointIndex: params.lastCheckpointIndex }
             : {}),
+          ...(params.pageCount !== undefined ? { pageCount: params.pageCount } : {}),
           ...(params.attemptCount !== undefined ? { attemptCount: params.attemptCount } : {}),
           ...(params.errorMessage !== undefined ? { errorMessage: params.errorMessage } : {}),
           updatedAt: new Date(),

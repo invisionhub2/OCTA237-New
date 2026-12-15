@@ -1,7 +1,12 @@
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, lte, or, sql } from 'drizzle-orm';
+import type {
+  DeadLetterJobRecord,
+  JobDeadLetterRepository,
+  QueueName,
+} from '../../../application/ports/job-queue.port.ts';
 import type { NotificationRepository } from '../../../application/ports/notifications.port.ts';
 import type { AppDatabase } from '../../../db/index.ts';
-import { domainOutboxEvents, notifications } from '../../../db/schema.ts';
+import { domainOutboxEvents, jobDeadLetters, notifications } from '../../../db/schema.ts';
 import { NotFoundError } from '../../../domain/errors/app-error.ts';
 import type {
   DomainOutboxRecord,
@@ -11,6 +16,8 @@ import type {
   NotificationTemplateKey,
   OutboxEventStatus,
 } from '../../../domain/notifications/entities.ts';
+
+const MAX_OUTBOX_ATTEMPTS = 5;
 
 function mapOutboxRow(row: typeof domainOutboxEvents.$inferSelect): DomainOutboxRecord {
   return {
@@ -22,8 +29,21 @@ function mapOutboxRow(row: typeof domainOutboxEvents.$inferSelect): DomainOutbox
     status: row.status as OutboxEventStatus,
     attempts: row.attempts,
     lastError: row.lastError,
+    nextAttemptAt: row.nextAttemptAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
     dispatchedAt: row.dispatchedAt?.toISOString() ?? null,
+  };
+}
+
+function mapDeadLetterRow(row: typeof jobDeadLetters.$inferSelect): DeadLetterJobRecord {
+  return {
+    id: row.id,
+    queueName: row.queueName as QueueName,
+    idempotencyKey: row.idempotencyKey,
+    payload: row.payload,
+    errorMessage: row.errorMessage,
+    attemptsMade: row.attemptsMade,
+    failedAt: row.failedAt.toISOString(),
   };
 }
 
@@ -77,6 +97,7 @@ export class DrizzleNotificationRepository implements NotificationRepository {
         idempotencyKey: params.idempotencyKey,
         payload: { ...params.payload },
         status: 'PENDING',
+        nextAttemptAt: new Date(),
       })
       .onConflictDoNothing({ target: domainOutboxEvents.idempotencyKey })
       .returning();
@@ -93,12 +114,27 @@ export class DrizzleNotificationRepository implements NotificationRepository {
     return { record: mapOutboxRow(inserted), isDuplicate: false };
   }
 
-  public async listPendingOutboxEvents(limit: number): Promise<readonly DomainOutboxRecord[]> {
+  public async listPendingOutboxEvents(
+    limit: number,
+    options?: { readonly includeFutureBackoff?: boolean },
+  ): Promise<readonly DomainOutboxRecord[]> {
+    const now = new Date();
+    const retryableFailed = options?.includeFutureBackoff
+      ? and(
+          eq(domainOutboxEvents.status, 'FAILED'),
+          sql`${domainOutboxEvents.attempts} < ${MAX_OUTBOX_ATTEMPTS}`,
+        )
+      : and(
+          eq(domainOutboxEvents.status, 'FAILED'),
+          sql`${domainOutboxEvents.attempts} < ${MAX_OUTBOX_ATTEMPTS}`,
+          lte(domainOutboxEvents.nextAttemptAt, now),
+        );
+
     const rows = await this.db
       .select()
       .from(domainOutboxEvents)
-      .where(eq(domainOutboxEvents.status, 'PENDING'))
-      .orderBy(domainOutboxEvents.createdAt)
+      .where(or(eq(domainOutboxEvents.status, 'PENDING'), retryableFailed))
+      .orderBy(domainOutboxEvents.nextAttemptAt, domainOutboxEvents.createdAt)
       .limit(limit);
     return rows.map(mapOutboxRow);
   }
@@ -107,7 +143,15 @@ export class DrizzleNotificationRepository implements NotificationRepository {
     const [row] = await this.db
       .select({ count: sql<number>`count(*)::int` })
       .from(domainOutboxEvents)
-      .where(eq(domainOutboxEvents.status, 'PENDING'));
+      .where(
+        or(
+          eq(domainOutboxEvents.status, 'PENDING'),
+          and(
+            eq(domainOutboxEvents.status, 'FAILED'),
+            sql`${domainOutboxEvents.attempts} < ${MAX_OUTBOX_ATTEMPTS}`,
+          ),
+        ),
+      );
     return row?.count ?? 0;
   }
 
@@ -122,13 +166,18 @@ export class DrizzleNotificationRepository implements NotificationRepository {
       .where(eq(domainOutboxEvents.id, outboxId));
   }
 
-  public async markOutboxFailed(outboxId: string, errorMessage: string): Promise<void> {
+  public async markOutboxFailed(
+    outboxId: string,
+    errorMessage: string,
+    nextAttemptAtIso?: string,
+  ): Promise<void> {
     await this.db
       .update(domainOutboxEvents)
       .set({
         status: 'FAILED',
         lastError: errorMessage.slice(0, 500),
         attempts: sql`${domainOutboxEvents.attempts} + 1`,
+        nextAttemptAt: nextAttemptAtIso ? new Date(nextAttemptAtIso) : new Date(Date.now() + 5_000),
       })
       .where(eq(domainOutboxEvents.id, outboxId));
   }
@@ -248,5 +297,65 @@ export class DrizzleNotificationRepository implements NotificationRepository {
       .where(eq(notifications.id, notificationId))
       .returning();
     return mapNotificationRow(updated!);
+  }
+}
+
+export class DrizzleJobDeadLetterRepository implements JobDeadLetterRepository {
+  private readonly db: AppDatabase;
+
+  constructor(db: AppDatabase) {
+    this.db = db;
+  }
+
+  public async recordDeadLetter(params: {
+    readonly queueName: QueueName;
+    readonly idempotencyKey: string;
+    readonly payload: unknown;
+    readonly errorMessage: string;
+    readonly attemptsMade: number;
+  }): Promise<DeadLetterJobRecord> {
+    const [inserted] = await this.db
+      .insert(jobDeadLetters)
+      .values({
+        queueName: params.queueName,
+        idempotencyKey: params.idempotencyKey,
+        payload: params.payload,
+        errorMessage: params.errorMessage.slice(0, 1000),
+        attemptsMade: Math.max(1, params.attemptsMade),
+      })
+      .returning();
+    return mapDeadLetterRow(inserted!);
+  }
+
+  public async listDeadLetters(queueName?: QueueName): Promise<readonly DeadLetterJobRecord[]> {
+    const whereClause = queueName
+      ? and(isNull(jobDeadLetters.retriedAt), eq(jobDeadLetters.queueName, queueName))
+      : isNull(jobDeadLetters.retriedAt);
+    const rows = await this.db
+      .select()
+      .from(jobDeadLetters)
+      .where(whereClause)
+      .orderBy(desc(jobDeadLetters.failedAt))
+      .limit(100);
+    return rows.map(mapDeadLetterRow);
+  }
+
+  public async countPendingDeadLetters(): Promise<number> {
+    const [row] = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(jobDeadLetters)
+      .where(isNull(jobDeadLetters.retriedAt));
+    return row?.count ?? 0;
+  }
+
+  public async consumeDeadLetterForRetry(
+    deadLetterId: string,
+  ): Promise<DeadLetterJobRecord | null> {
+    const [updated] = await this.db
+      .update(jobDeadLetters)
+      .set({ retriedAt: new Date() })
+      .where(and(eq(jobDeadLetters.id, deadLetterId), isNull(jobDeadLetters.retriedAt)))
+      .returning();
+    return updated ? mapDeadLetterRow(updated) : null;
   }
 }

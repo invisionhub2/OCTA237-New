@@ -1,4 +1,5 @@
 import { assertCan, Permission, type AuthenticatedActor } from '../../domain/auth/rbac.ts';
+import { computeBackoffDelayMs } from '../../domain/extraction/state-machine.ts';
 import type {
   NotificationRecord,
   NotificationTemplateKey,
@@ -167,14 +168,51 @@ export class NotificationService {
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Outbox dispatch error';
-      await this.notificationRepo.markOutboxFailed(record.id, msg);
+      const delayMs = computeBackoffDelayMs(Math.max(1, record.attempts + 1), 1_000, 60_000);
+      const nextAttemptAtIso = new Date(Date.now() + delayMs).toISOString();
+      await this.notificationRepo.markOutboxFailed(record.id, msg, nextAttemptAtIso);
       this.logger.warn('Outbox event dispatch deferred for retry', {
         outboxId: record.id,
         eventType: record.eventType,
         correlationId: record.correlationId,
+        nextAttemptAtIso,
         error: msg,
       });
     }
+  }
+
+  public startOutboxPoller(intervalMs = 5_000): () => void {
+    let polling = false;
+    let stopped = false;
+    const boundedInterval = Math.max(500, intervalMs);
+
+    const tick = async (): Promise<void> => {
+      if (stopped || polling) {
+        return;
+      }
+      polling = true;
+      try {
+        await this.processPendingOutboxBatch(false);
+      } catch (err) {
+        this.logger.error('Outbox background poller tick failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        polling = false;
+      }
+    };
+
+    const timer = setInterval(() => {
+      void tick();
+    }, boundedInterval);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
   }
 
   public async flushPendingOutbox(
@@ -184,7 +222,30 @@ export class NotificationService {
     if (actor) {
       assertCan(actor, Permission.MONITORING_ADMIN, correlationId);
     }
-    const pending = await this.notificationRepo.listPendingOutboxEvents(50);
+    const { processedCount, pendingRemaining } = await this.processPendingOutboxBatch(true);
+
+    if (actor) {
+      await this.auditLogs.append({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: 'monitoring.outbox_flushed',
+        resourceType: 'domain_outbox_events',
+        resourceId: null,
+        correlationId: correlationId ?? null,
+        metadata: { processedCount },
+      });
+    }
+
+    return { processedCount, pendingRemaining };
+  }
+
+  private async processPendingOutboxBatch(
+    includeFutureBackoff: boolean,
+  ): Promise<{ readonly processedCount: number; readonly pendingRemaining: number }> {
+    const pending = await this.notificationRepo.listPendingOutboxEvents(50, {
+      includeFutureBackoff,
+    });
     let processedCount = 0;
 
     for (const entry of pending) {
@@ -198,21 +259,10 @@ export class NotificationService {
         processedCount += 1;
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Outbox flush failed';
-        await this.notificationRepo.markOutboxFailed(entry.id, msg);
+        const delayMs = computeBackoffDelayMs(Math.max(1, entry.attempts + 1), 1_000, 60_000);
+        const nextAttemptAtIso = new Date(Date.now() + delayMs).toISOString();
+        await this.notificationRepo.markOutboxFailed(entry.id, msg, nextAttemptAtIso);
       }
-    }
-
-    if (actor) {
-      await this.auditLogs.append({
-        actorId: actor.id,
-        actorEmail: actor.email,
-        actorRole: actor.role,
-        action: 'monitoring.outbox_flushed',
-        resourceType: 'domain_outbox_events',
-        resourceId: null,
-        correlationId: correlationId ?? null,
-        metadata: { processedCount },
-      });
     }
 
     const pendingRemaining = await this.notificationRepo.countPendingOutboxEvents();

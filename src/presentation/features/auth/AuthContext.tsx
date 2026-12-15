@@ -8,6 +8,7 @@ export interface AuthUser {
   readonly fullName: string;
   readonly role: Role;
   readonly isActive: boolean;
+  readonly emailVerified?: boolean;
 }
 
 interface AuthContextValue {
@@ -21,6 +22,19 @@ interface AuthContextValue {
   readonly login: (email: string, password: string) => Promise<void>;
   readonly register: (fullName: string, email: string, password: string) => Promise<void>;
   readonly bootstrapAdmin: (fullName: string, email: string, password: string) => Promise<void>;
+  readonly requestEmailVerification: () => Promise<{
+    readonly status: 'SENT' | 'ALREADY_VERIFIED' | 'SANDBOX_PREVIEW';
+    readonly deliveryMode: 'live' | 'sandbox';
+    readonly verificationToken?: string;
+  }>;
+  readonly confirmEmailVerification: (token: string) => Promise<void>;
+  readonly requestPasswordReset: (email: string) => Promise<{
+    readonly accepted: true;
+    readonly message: string;
+    readonly deliveryMode?: 'live' | 'sandbox';
+    readonly resetToken?: string;
+  }>;
+  readonly confirmPasswordReset: (token: string, newPassword: string) => Promise<void>;
   readonly logout: () => Promise<void>;
   readonly refreshBootstrapStatus: () => Promise<void>;
 }
@@ -28,7 +42,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { readonly children: ReactNode }) {
-  const { auth } = useBrowserServices();
+  const { auth, offlineSync } = useBrowserServices();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [permissions, setPermissions] = useState<ReadonlySet<Permission>>(() => new Set());
   const [needsAdminBootstrap, setNeedsAdminBootstrap] = useState(false);
@@ -55,18 +69,34 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       .catch(() => {
         // Leave default false if API is unavailable temporarily
       });
+
+    void auth
+      .restoreSession()
+      .then((session) => {
+        if (!active || !session) {
+          return;
+        }
+        setUser(session.user);
+        setPermissions(new Set(session.permissions));
+        offlineSync.setSessionActive?.(true);
+      })
+      .catch(() => {
+        // Unauthenticated or unreachable API leaves session signed out
+      });
+
     return () => {
       active = false;
     };
-  }, [auth]);
+  }, [auth, offlineSync]);
 
   const applySession = useCallback(
     (result: { user: AuthUser; permissions: readonly Permission[] }) => {
       setUser(result.user);
       setPermissions(new Set(result.permissions));
       setIsAuthModalOpen(false);
+      offlineSync.setSessionActive?.(true);
     },
-    [],
+    [offlineSync],
   );
 
   const login = useCallback(
@@ -94,14 +124,43 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     [auth, applySession],
   );
 
+  const requestEmailVerification = useCallback(
+    async () => await auth.requestEmailVerification(),
+    [auth],
+  );
+
+  const confirmEmailVerification = useCallback(
+    async (token: string) => {
+      const res = await auth.confirmEmailVerification(token);
+      setUser((prev) => (prev ? { ...prev, ...res.user } : res.user));
+    },
+    [auth],
+  );
+
+  const requestPasswordReset = useCallback(
+    async (email: string) => await auth.requestPasswordReset(email),
+    [auth],
+  );
+
+  const confirmPasswordReset = useCallback(
+    async (token: string, newPassword: string) => {
+      await auth.confirmPasswordReset(token, newPassword);
+      setUser(null);
+      setPermissions(new Set());
+      offlineSync.setSessionActive?.(false);
+    },
+    [auth, offlineSync],
+  );
+
   const logout = useCallback(async () => {
     try {
       await auth.logout();
     } finally {
       setUser(null);
       setPermissions(new Set());
+      offlineSync.setSessionActive?.(false);
     }
-  }, [auth]);
+  }, [auth, offlineSync]);
 
   const can = useCallback((permission: Permission) => permissions.has(permission), [permissions]);
 
@@ -118,6 +177,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         login,
         register,
         bootstrapAdmin,
+        requestEmailVerification,
+        confirmEmailVerification,
+        requestPasswordReset,
+        confirmPasswordReset,
         logout,
         refreshBootstrapStatus,
       }}

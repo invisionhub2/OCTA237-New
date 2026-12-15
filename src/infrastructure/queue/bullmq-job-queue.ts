@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import type {
   DeadLetterJobRecord,
   EnqueueJobOptions,
+  JobDeadLetterRepository,
   JobQueueHealth,
   JobQueuePort,
   QueueName,
@@ -15,18 +16,20 @@ import { computeBackoffDelayMs } from '../../domain/extraction/state-machine.ts'
 /**
  * Production BullMQ + Redis producer-consumer adapter with configurable
  * bounded concurrency, exponential backoff with jitter, idempotency keys,
- * and dead-letter tracking.
+ * and persistent dead-letter storage.
  */
 export class BullMqJobQueueAdapter implements JobQueuePort {
   public readonly backend = 'bullmq' as const;
   private readonly connection: Redis;
   private readonly queues = new Map<QueueName, Queue>();
   private readonly workers: Worker[] = [];
-  private readonly deadLetters = new Map<string, DeadLetterJobRecord>();
+  private readonly deadLetterRepo: JobDeadLetterRepository | null;
+  private readonly fallbackDeadLetters = new Map<string, DeadLetterJobRecord>();
   private readonly logger: Logger;
 
-  constructor(redisUrl: string, logger: Logger) {
+  constructor(redisUrl: string, logger: Logger, deadLetterRepo?: JobDeadLetterRepository) {
     this.logger = logger;
+    this.deadLetterRepo = deadLetterRepo ?? null;
     this.connection = new Redis(redisUrl, {
       maxRetriesPerRequest: null,
       enableReadyCheck: false,
@@ -75,16 +78,31 @@ export class BullMqJobQueueAdapter implements JobQueuePort {
       }
       const maxAttempts = job.opts.attempts ?? 3;
       if (job.attemptsMade >= maxAttempts) {
-        const dlqId = crypto.randomUUID();
-        this.deadLetters.set(dlqId, {
-          id: dlqId,
+        const recordParams = {
           queueName,
-          idempotencyKey: job.id ?? dlqId,
+          idempotencyKey: job.id ?? crypto.randomUUID(),
           payload: job.data,
           errorMessage: err.message,
           attemptsMade: job.attemptsMade,
-          failedAt: new Date().toISOString(),
-        });
+        };
+
+        if (this.deadLetterRepo) {
+          void this.deadLetterRepo.recordDeadLetter(recordParams).catch((dlqErr) => {
+            this.logger.error('Failed to persist BullMQ dead-letter job record', {
+              queueName,
+              jobId: job.id,
+              error: dlqErr instanceof Error ? dlqErr.message : String(dlqErr),
+            });
+          });
+        } else {
+          const dlqId = crypto.randomUUID();
+          this.fallbackDeadLetters.set(dlqId, {
+            id: dlqId,
+            ...recordParams,
+            failedAt: new Date().toISOString(),
+          });
+        }
+
         this.logger.error('BullMQ job moved to dead-letter log', {
           queueName,
           jobId: job.id,
@@ -120,16 +138,27 @@ export class BullMqJobQueueAdapter implements JobQueuePort {
   }
 
   public async listDeadLetters(queueName?: QueueName): Promise<readonly DeadLetterJobRecord[]> {
-    const list = Array.from(this.deadLetters.values());
+    if (this.deadLetterRepo) {
+      return this.deadLetterRepo.listDeadLetters(queueName);
+    }
+    const list = Array.from(this.fallbackDeadLetters.values());
     return queueName ? list.filter((d) => d.queueName === queueName) : list;
   }
 
   public async retryDeadLetter(deadLetterId: string): Promise<boolean> {
-    const record = this.deadLetters.get(deadLetterId);
+    let record: DeadLetterJobRecord | null;
+    if (this.deadLetterRepo) {
+      record = await this.deadLetterRepo.consumeDeadLetterForRetry(deadLetterId);
+    } else {
+      record = this.fallbackDeadLetters.get(deadLetterId) ?? null;
+      if (record) {
+        this.fallbackDeadLetters.delete(deadLetterId);
+      }
+    }
     if (!record) {
       return false;
     }
-    this.deadLetters.delete(deadLetterId);
+
     await this.enqueue(record.queueName, record.payload, {
       idempotencyKey: `${record.idempotencyKey}:retry:${Date.now()}`,
       attempts: 3,
@@ -140,16 +169,21 @@ export class BullMqJobQueueAdapter implements JobQueuePort {
   }
 
   public async getHealth(): Promise<JobQueueHealth> {
+    const deadLetterCount = this.deadLetterRepo
+      ? await this.deadLetterRepo.countPendingDeadLetters()
+      : this.fallbackDeadLetters.size;
     return {
       backend: 'bullmq',
       activeWorkers: this.workers.length,
-      deadLetterCount: this.deadLetters.size,
+      deadLetterCount,
     };
   }
 
   public async close(): Promise<void> {
     await Promise.all(this.workers.map((w) => w.close()));
     await Promise.all(Array.from(this.queues.values()).map((q) => q.close()));
-    this.connection.disconnect();
+    await this.connection.quit().catch(() => {
+      this.connection.disconnect();
+    });
   }
 }

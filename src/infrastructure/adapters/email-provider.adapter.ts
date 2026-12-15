@@ -15,9 +15,14 @@ export class ResendEmailAdapter implements NotificationProviderPort {
   public readonly providerKey: 'resend' | 'sandbox_log';
   private readonly apiKey: string;
   private readonly fromAddress: string;
+  private readonly strictProduction: boolean;
   private readonly logger: Logger;
 
-  constructor(logger: Logger) {
+  constructor(
+    logger: Logger,
+    strictProduction = process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging',
+  ) {
+    this.strictProduction = strictProduction;
     this.apiKey = process.env.RESEND_API_KEY?.trim() ?? '';
     this.fromAddress = process.env.EMAIL_FROM?.trim() || 'JAMB Intel <noreply@jamb-intel.local>';
     this.providerKey = this.apiKey ? 'resend' : 'sandbox_log';
@@ -26,6 +31,14 @@ export class ResendEmailAdapter implements NotificationProviderPort {
 
   public async sendEmail(request: EmailDeliveryRequest): Promise<EmailDeliveryResult> {
     if (!this.apiKey) {
+      if (this.strictProduction) {
+        throw new ExternalServiceError(
+          'ResendEmailAdapter',
+          'RESEND_API_KEY is missing; live email delivery cannot be completed in production/staging.',
+          undefined,
+          request.correlationId,
+        );
+      }
       const syntheticId = `sandbox_${crypto.createHash('sha256').update(request.idempotencyKey).digest('hex').slice(0, 16)}`;
       this.logger.info('Notification email dispatched via sandbox adapter', {
         providerMessageId: syntheticId,

@@ -10,6 +10,8 @@ import type {
 } from '../../domain/billing/entities.ts';
 import type { ExamConfig, ExamSession, ExamSessionDetail } from '../../domain/cbt/entities.ts';
 import type { ExamSessionStatus } from '../../domain/cbt/state-machine.ts';
+import type { OfflinePackDownloadRecord } from './cbt.port.ts';
+import type { StudyNoteRecord } from './sync.port.ts';
 import type {
   Subject,
   SubjectCategory,
@@ -147,23 +149,53 @@ export interface BrowserAuthGateway {
   register(body: { email: string; fullName: string; password: string }): Promise<SessionAuthResult>;
   login(body: { email: string; password: string }): Promise<SessionAuthResult>;
   logout(): Promise<void>;
+  requestEmailVerification(): Promise<{
+    readonly status: 'SENT' | 'ALREADY_VERIFIED' | 'SANDBOX_PREVIEW';
+    readonly deliveryMode: 'live' | 'sandbox';
+    readonly verificationToken?: string;
+  }>;
+  confirmEmailVerification(token: string): Promise<{ readonly user: PublicUser }>;
+  requestPasswordReset(email: string): Promise<{
+    readonly accepted: true;
+    readonly message: string;
+    readonly deliveryMode?: 'live' | 'sandbox';
+    readonly resetToken?: string;
+  }>;
+  confirmPasswordReset(
+    token: string,
+    newPassword: string,
+  ): Promise<{ readonly resetCompleted: true }>;
   getMe(): Promise<{
-    readonly user: {
-      readonly id: string;
-      readonly email: string;
-      readonly fullName: string;
-      readonly role: Role;
-      readonly isActive: boolean;
-    };
+    readonly user: PublicUser;
     readonly permissions: readonly Permission[];
   }>;
 }
 
 export interface BrowserAuthUseCases {
   getBootstrapStatus(): Promise<{ readonly needsAdminBootstrap: boolean }>;
+  restoreSession(): Promise<{
+    readonly user: PublicUser;
+    readonly permissions: readonly Permission[];
+  } | null>;
   login(email: string, password: string): Promise<SessionAuthResult>;
   register(fullName: string, email: string, password: string): Promise<SessionAuthResult>;
   bootstrapAdmin(fullName: string, email: string, password: string): Promise<SessionAuthResult>;
+  requestEmailVerification(): Promise<{
+    readonly status: 'SENT' | 'ALREADY_VERIFIED' | 'SANDBOX_PREVIEW';
+    readonly deliveryMode: 'live' | 'sandbox';
+    readonly verificationToken?: string;
+  }>;
+  confirmEmailVerification(token: string): Promise<{ readonly user: PublicUser }>;
+  requestPasswordReset(email: string): Promise<{
+    readonly accepted: true;
+    readonly message: string;
+    readonly deliveryMode?: 'live' | 'sandbox';
+    readonly resetToken?: string;
+  }>;
+  confirmPasswordReset(
+    token: string,
+    newPassword: string,
+  ): Promise<{ readonly resetCompleted: true }>;
   logout(): Promise<void>;
 }
 
@@ -411,16 +443,15 @@ export interface BrowserCbtGateway {
     readonly lockVersion: number;
   }>;
   submitCbtSession(sessionId: string): Promise<ExamSessionDetail>;
-  downloadOfflinePack(
-    subjectId: string,
-    existingCount: number,
-  ): Promise<{
+  listOfflinePacks(): Promise<readonly OfflinePackDownloadRecord[]>;
+  downloadOfflinePack(subjectId: string): Promise<{
     readonly subjectId: string;
     readonly packVersion: string;
     readonly exportedAt: string;
     readonly entitlementExpiresAt: string;
     readonly questions: readonly OfflineExamPackQuestion[];
   }>;
+  revokeOfflinePack(subjectId: string): Promise<void>;
 }
 
 export interface BrowserAnalyticsGateway {
@@ -488,11 +519,14 @@ export interface BrowserOfflineSyncGateway {
     readonly outcomes: readonly SyncOperationOutcome[];
     readonly serverEntitlements: EntitlementSnapshot;
   }>;
+  listStudyNotes(): Promise<readonly StudyNoteRecord[]>;
 }
 
 export interface BrowserOfflineSyncPort {
+  setSessionActive?(active: boolean): void;
   enqueueOperation(operation: OfflineOutboxOperation): Promise<void>;
   flushOutbox(): Promise<SyncFlushSummary>;
+  listStudyNotes?(): Promise<readonly StudyNoteRecord[]>;
 }
 
 export interface BrowserNotificationGateway {

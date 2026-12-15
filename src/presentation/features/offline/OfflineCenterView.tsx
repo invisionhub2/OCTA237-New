@@ -104,9 +104,7 @@ export default function OfflineCenterView() {
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const alreadyStoredForSubject = packs.some((p) => p.subjectId === subject.id);
-      const countForQuota = alreadyStoredForSubject ? Math.max(0, packs.length - 1) : packs.length;
-      const exported = await cbt.downloadOfflinePack(subject.id, countForQuota);
+      const exported = await cbt.downloadOfflinePack(subject.id);
       await offlineStorage.saveExamPack({
         subjectId: subject.id,
         subjectCode: subject.code,
@@ -134,6 +132,11 @@ export default function OfflineCenterView() {
   };
 
   const handleRemovePack = async (subjectId: string) => {
+    try {
+      await cbt.revokeOfflinePack(subjectId);
+    } catch {
+      // Allow local cache removal even when offline
+    }
     await offlineStorage.removeExamPack(subjectId);
     await refreshLocalState();
   };

@@ -177,24 +177,40 @@ export function createTestDependencies(overrides?: {
     },
     auth: {
       getBootstrapStatus: async () => ({ needsAdminBootstrap: false }),
+      restoreSession: async () => null,
       login: async () => ({
-        user: studentUser,
+        user: { ...studentUser, emailVerified: false },
         permissions: getPermissionsForRole(studentUser.role),
         token: 'test-token',
         expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       }),
       register: async (fullName, email) => ({
-        user: { ...studentUser, fullName, email, role: Role.STUDENT },
+        user: { ...studentUser, fullName, email, role: Role.STUDENT, emailVerified: false },
         permissions: getPermissionsForRole(Role.STUDENT),
         token: 'test-token',
         expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       }),
       bootstrapAdmin: async (fullName, email) => ({
-        user: { ...studentUser, fullName, email, role: Role.SUPER_ADMIN },
+        user: { ...studentUser, fullName, email, role: Role.SUPER_ADMIN, emailVerified: false },
         permissions: getPermissionsForRole(Role.SUPER_ADMIN),
         token: 'test-token',
         expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       }),
+      requestEmailVerification: async () => ({
+        status: 'SANDBOX_PREVIEW' as const,
+        deliveryMode: 'sandbox' as const,
+        verificationToken: 'verify-tok-1',
+      }),
+      confirmEmailVerification: async () => ({
+        user: { ...studentUser, emailVerified: true },
+      }),
+      requestPasswordReset: async () => ({
+        accepted: true as const,
+        message: 'If an account matches this email, reset instructions have been issued.',
+        deliveryMode: 'sandbox' as const,
+        resetToken: 'reset-tok-1',
+      }),
+      confirmPasswordReset: async () => ({ resetCompleted: true as const }),
       logout: noop,
     },
     users: {
@@ -440,9 +456,11 @@ export function createTestDependencies(overrides?: {
       submitCbtSession: async () => {
         throw new Error('Not mocked');
       },
+      listOfflinePacks: async () => [],
       downloadOfflinePack: async () => {
         throw new Error('Not mocked');
       },
+      revokeOfflinePack: noop,
       ...overrides?.customCbt,
     },
     analytics: {
@@ -497,6 +515,7 @@ export function createTestDependencies(overrides?: {
       getStorageHealth: async () => ({ supported: false, quotaBytes: null, usageBytes: null }),
     },
     offlineSync: {
+      setSessionActive: () => {},
       enqueueOperation: noop,
       flushOutbox: async () => ({
         syncedCount: 0,
@@ -505,6 +524,7 @@ export function createTestDependencies(overrides?: {
         remainingCount: 0,
         outcomes: [],
       }),
+      listStudyNotes: async () => [],
       ...overrides?.customOfflineSync,
     },
     notifications: {

@@ -2,12 +2,18 @@ import crypto from 'node:crypto';
 import type {
   AuditLogRecord,
   AuditLogRepository,
+  AuthTransactionContext,
+  AuthUnitOfWork,
   CreateUserInput,
+  FailedLoginAttemptResult,
   PublicUser,
   SessionRecord,
   SessionRepository,
   UserRecord,
   UserRepository,
+  VerificationPurpose,
+  VerificationTokenRecord,
+  VerificationTokenRepository,
 } from '../../../application/ports/auth.repository.port.ts';
 import type {
   CreateSubjectInput,
@@ -44,6 +50,7 @@ function toPublicUser(user: UserRecord): PublicUser {
     fullName: user.fullName,
     role: user.role,
     isActive: user.isActive,
+    emailVerified: user.emailVerifiedAt !== null,
     lockVersion: user.lockVersion,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
@@ -118,6 +125,7 @@ export class InMemoryUserRepository implements UserRepository {
       isActive: true,
       failedLoginAttempts: 0,
       lockedUntil: null,
+      emailVerifiedAt: null,
       lockVersion: 1,
       createdAt: now,
       updatedAt: now,
@@ -126,17 +134,32 @@ export class InMemoryUserRepository implements UserRepository {
     return record;
   }
 
-  public async recordFailedLogin(userId: string, lockedUntil: string | null): Promise<void> {
+  public async recordFailedLoginAttempt(
+    userId: string,
+    maxAttempts: number,
+    lockDurationMs: number,
+  ): Promise<FailedLoginAttemptResult> {
     const user = this.store.get(userId);
     if (!user) {
-      return;
+      return { failedLoginAttempts: 0, lockedUntil: null, justLocked: false };
     }
+    const nextAttempts = user.failedLoginAttempts + 1;
+    const justLocked = nextAttempts >= maxAttempts;
+    const lockedUntil = justLocked
+      ? new Date(Date.now() + lockDurationMs).toISOString()
+      : user.lockedUntil;
+
     this.store.set(userId, {
       ...user,
-      failedLoginAttempts: user.failedLoginAttempts + 1,
+      failedLoginAttempts: nextAttempts,
       lockedUntil,
       updatedAt: new Date().toISOString(),
     });
+    return {
+      failedLoginAttempts: nextAttempts,
+      lockedUntil,
+      justLocked,
+    };
   }
 
   public async resetFailedLogins(userId: string): Promise<void> {
@@ -150,6 +173,41 @@ export class InMemoryUserRepository implements UserRepository {
       lockedUntil: null,
       updatedAt: new Date().toISOString(),
     });
+  }
+
+  public async updatePasswordAndUnlock(
+    userId: string,
+    passwordHash: string,
+  ): Promise<UserRecord | null> {
+    const user = this.store.get(userId);
+    if (!user) {
+      return null;
+    }
+    const updated: UserRecord = {
+      ...user,
+      passwordHash,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      lockVersion: user.lockVersion + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    this.store.set(userId, updated);
+    return updated;
+  }
+
+  public async markEmailVerified(userId: string): Promise<UserRecord | null> {
+    const user = this.store.get(userId);
+    if (!user) {
+      return null;
+    }
+    const updated: UserRecord = {
+      ...user,
+      emailVerifiedAt: user.emailVerifiedAt ?? new Date().toISOString(),
+      lockVersion: user.lockVersion + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    this.store.set(userId, updated);
+    return updated;
   }
 
   public async updateRole(
@@ -356,6 +414,83 @@ export class InMemoryAuditLogRepository implements AuditLogRepository {
       hasMore,
       nextCursor: hasMore && last ? encodeCursor({ sortValue: last.createdAt, id: last.id }) : null,
     };
+  }
+}
+
+export class InMemoryVerificationTokenRepository implements VerificationTokenRepository {
+  private readonly tokens = new Map<string, VerificationTokenRecord>();
+
+  public async createToken(params: {
+    readonly userId: string;
+    readonly purpose: VerificationPurpose;
+    readonly tokenHash: string;
+    readonly expiresAt: string;
+  }): Promise<VerificationTokenRecord> {
+    const record: VerificationTokenRecord = {
+      id: crypto.randomUUID(),
+      userId: params.userId,
+      purpose: params.purpose,
+      tokenHash: params.tokenHash,
+      expiresAt: params.expiresAt,
+      consumedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.tokens.set(record.tokenHash, record);
+    return record;
+  }
+
+  public async consumeValidToken(params: {
+    readonly purpose: VerificationPurpose;
+    readonly tokenHash: string;
+  }): Promise<VerificationTokenRecord | null> {
+    const existing = this.tokens.get(params.tokenHash);
+    if (
+      !existing ||
+      existing.purpose !== params.purpose ||
+      existing.consumedAt !== null ||
+      Date.parse(existing.expiresAt) <= Date.now()
+    ) {
+      return null;
+    }
+    const consumed: VerificationTokenRecord = {
+      ...existing,
+      consumedAt: new Date().toISOString(),
+    };
+    this.tokens.set(params.tokenHash, consumed);
+    return consumed;
+  }
+
+  public async invalidateActiveTokens(userId: string, purpose: VerificationPurpose): Promise<void> {
+    const now = new Date().toISOString();
+    for (const [hash, rec] of this.tokens.entries()) {
+      if (rec.userId === userId && rec.purpose === purpose && rec.consumedAt === null) {
+        this.tokens.set(hash, { ...rec, consumedAt: now });
+      }
+    }
+  }
+}
+
+export class InMemoryAuthUnitOfWork implements AuthUnitOfWork {
+  private mutex = Promise.resolve();
+  private readonly ctx: AuthTransactionContext;
+
+  constructor(ctx: AuthTransactionContext) {
+    this.ctx = ctx;
+  }
+
+  public async runInTransaction<T>(fn: (ctx: AuthTransactionContext) => Promise<T>): Promise<T> {
+    let release!: () => void;
+    const nextMutex = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = this.mutex;
+    this.mutex = nextMutex;
+    await prev;
+    try {
+      return await fn(this.ctx);
+    } finally {
+      release();
+    }
   }
 }
 

@@ -118,7 +118,6 @@ export default function PredictionEngineView({
       const result = await predictions.runPredictionModel({
         subjectId,
         strategyKey,
-        targetExamYear: 2026,
         randomSeed: 42,
       });
       setLatest(result);
@@ -233,6 +232,16 @@ export default function PredictionEngineView({
       ) : (
         <>
           {/* Backtesting & Calibration Scorecard */}
+          {latest.run.backtestMetrics.evaluationStatus === 'INSUFFICIENT_EVIDENCE' ? (
+            <InlineAlert
+              tone="warning"
+              message="Backtest Evidence Insufficient"
+              details={[
+                latest.run.backtestMetrics.diagnosticReason ??
+                  'Not enough multi-year observations exist to compute rolling-origin calibration error.',
+              ]}
+            />
+          ) : null}
           <div className="grid gap-4 rounded-[var(--radius-surface)] border border-rule bg-surface p-5 shadow-[var(--shadow-surface)] sm:grid-cols-5">
             <div>
               <p className="text-xs text-muted">Active Model</p>
@@ -246,25 +255,37 @@ export default function PredictionEngineView({
             <div>
               <p className="text-xs text-muted">Brier Score (vs Baseline)</p>
               <p className="mt-1 font-mono text-lg font-bold text-ink tabular-nums">
-                {latest.run.backtestMetrics.brierScore.toFixed(4)}
+                {latest.run.backtestMetrics.brierScore !== null
+                  ? latest.run.backtestMetrics.brierScore.toFixed(4)
+                  : 'N/A'}
               </p>
               <p className="mt-0.5 font-mono text-xs text-muted tabular-nums">
-                Baseline: {latest.run.backtestMetrics.baselineBrierScore.toFixed(4)}
+                Baseline:{' '}
+                {latest.run.backtestMetrics.baselineBrierScore !== null
+                  ? latest.run.backtestMetrics.baselineBrierScore.toFixed(4)
+                  : 'N/A'}
               </p>
             </div>
             <div>
               <p className="text-xs text-muted">Log Loss</p>
               <p className="mt-1 font-mono text-lg font-bold text-ink tabular-nums">
-                {latest.run.backtestMetrics.logLoss.toFixed(4)}
+                {latest.run.backtestMetrics.logLoss !== null
+                  ? latest.run.backtestMetrics.logLoss.toFixed(4)
+                  : 'N/A'}
               </p>
               <p className="mt-0.5 text-xs text-muted tabular-nums">
-                MAE: {latest.run.backtestMetrics.meanAbsoluteError.toFixed(3)}
+                MAE:{' '}
+                {latest.run.backtestMetrics.meanAbsoluteError !== null
+                  ? latest.run.backtestMetrics.meanAbsoluteError.toFixed(3)
+                  : 'N/A'}
               </p>
             </div>
             <div>
               <p className="text-xs text-muted">Top-3 Hit Rate</p>
               <p className="mt-1 font-mono text-lg font-bold text-accent tabular-nums">
-                {(latest.run.backtestMetrics.top3HitRate * 100).toFixed(1)}%
+                {latest.run.backtestMetrics.top3HitRate !== null
+                  ? `${(latest.run.backtestMetrics.top3HitRate * 100).toFixed(1)}%`
+                  : 'Insufficient history'}
               </p>
               <p className="mt-0.5 text-xs text-muted tabular-nums">
                 {latest.run.backtestMetrics.foldsEvaluated} rolling folds
@@ -372,8 +393,11 @@ export default function PredictionEngineView({
                       {run.modelVersion} · {run.strategyKey}
                     </span>
                     <span className="font-mono text-muted tabular-nums">
-                      Brier {run.backtestMetrics.brierScore.toFixed(4)} ·{' '}
-                      {new Date(run.createdAt).toLocaleString()}
+                      Brier{' '}
+                      {run.backtestMetrics.brierScore !== null
+                        ? run.backtestMetrics.brierScore.toFixed(4)
+                        : 'N/A'}{' '}
+                      · {new Date(run.createdAt).toLocaleString()}
                     </span>
                   </div>
                 ))}

@@ -102,7 +102,7 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/billing',
     label: 'Subscriptions',
     section: 'Account & Offline',
-    requiredPermission: Permission.BILLING_MANAGE,
+    requiredPermission: Permission.BILLING_READ_OWN,
     deniedTitle: 'Sign in to manage subscriptions',
     deniedDescription:
       'Server-evaluated access tiers, Paystack/Flutterwave checkout, and offline pack quotas require authentication.',

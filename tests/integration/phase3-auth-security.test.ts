@@ -8,11 +8,16 @@ describe('Phase 3 — Authentication, Authorisation, RBAC & Session Security Sui
   it('enforces RBAC permission matrix correctly across all roles', () => {
     // STUDENT permissions
     assert.equal(hasPermission(Role.STUDENT, Permission.EXAM_PRACTICE), true);
+    assert.equal(hasPermission(Role.STUDENT, Permission.BILLING_READ_OWN), true);
+    assert.equal(hasPermission(Role.STUDENT, Permission.BILLING_CHECKOUT), true);
+    assert.equal(hasPermission(Role.STUDENT, Permission.BILLING_MANAGE), false);
+    assert.equal(hasPermission(Role.STUDENT, Permission.BILLING_ADMIN), false);
     assert.equal(hasPermission(Role.STUDENT, Permission.USER_MANAGE_ROLES), false);
     assert.equal(hasPermission(Role.STUDENT, Permission.SYLLABUS_PUBLISH), false);
 
     // ANALYST permissions
     assert.equal(hasPermission(Role.ANALYST, Permission.ANALYTICS_READ), true);
+    assert.equal(hasPermission(Role.ANALYST, Permission.BILLING_MANAGE), false);
     assert.equal(hasPermission(Role.ANALYST, Permission.USER_MANAGE_ROLES), false);
 
     // REVIEWER permissions
@@ -95,7 +100,7 @@ describe('Phase 3 — Authentication, Authorisation, RBAC & Session Security Sui
     }
   });
 
-  it('handles failed login tracking and rejects unknown emails generically', async () => {
+  it('handles failed login tracking, enforces atomic lockout after 5 failures, and supports email verification & password reset with session revocation', async () => {
     const container = createAppContainer({ NODE_ENV: 'test', DATABASE_URL: '' });
     try {
       const meta = {
@@ -105,7 +110,7 @@ describe('Phase 3 — Authentication, Authorisation, RBAC & Session Security Sui
       };
 
       // Register test student
-      await container.authService.register(
+      const reg = await container.authService.register(
         {
           email: 'student-login@jamb.edu.ng',
           fullName: 'Test Student',
@@ -113,15 +118,21 @@ describe('Phase 3 — Authentication, Authorisation, RBAC & Session Security Sui
         },
         meta,
       );
+      assert.equal(reg.user.emailVerified, false);
 
-      // Attempt login with incorrect password
+      // Single-use email verification flow
+      const reqVerify = await container.authService.requestEmailVerification(reg.user, meta);
+      assert.ok(reqVerify.verificationToken);
+      const verified = await container.authService.confirmEmailVerification(
+        reqVerify.verificationToken,
+        meta,
+      );
+      assert.equal(verified.user.emailVerified, true);
+
+      // Reusing verification token fails
       await assert.rejects(
-        () =>
-          container.authService.login(
-            { email: 'student-login@jamb.edu.ng', password: 'WrongPassword123!' },
-            meta,
-          ),
-        AuthenticationError,
+        () => container.authService.confirmEmailVerification(reqVerify.verificationToken!, meta),
+        (err: unknown) => err instanceof Error,
       );
 
       // Attempt login with unknown email (must be generic AuthenticationError, not leaking existence)
@@ -133,6 +144,58 @@ describe('Phase 3 — Authentication, Authorisation, RBAC & Session Security Sui
           ),
         AuthenticationError,
       );
+
+      // 5 wrong password attempts trigger account lockout
+      for (let i = 0; i < 5; i++) {
+        await assert.rejects(
+          () =>
+            container.authService.login(
+              { email: 'student-login@jamb.edu.ng', password: 'WrongPassword123!' },
+              meta,
+            ),
+          AuthenticationError,
+        );
+      }
+
+      // Even the correct password is blocked while locked
+      await assert.rejects(
+        () =>
+          container.authService.login(
+            { email: 'student-login@jamb.edu.ng', password: 'StudentPassword123!' },
+            meta,
+          ),
+        (err: unknown) =>
+          err instanceof AuthenticationError && err.message.toLowerCase().includes('locked'),
+      );
+
+      // Generic anti-enumeration password reset + unlocks account & revokes active sessions
+      const resetUnknown = await container.authService.requestPasswordReset(
+        'missing@jamb.edu.ng',
+        meta,
+      );
+      const resetKnown = await container.authService.requestPasswordReset(
+        'student-login@jamb.edu.ng',
+        meta,
+      );
+      assert.equal(resetUnknown.accepted, true);
+      assert.equal(resetUnknown.message, resetKnown.message);
+      assert.ok(resetKnown.resetToken);
+
+      await container.authService.confirmPasswordReset(
+        { token: resetKnown.resetToken, newPassword: 'NewStrongPassword456!' },
+        meta,
+      );
+
+      // Previous bearer session token must be revoked immediately after password reset
+      const priorActor = await container.authService.authenticateBearerToken(reg.token);
+      assert.equal(priorActor, null);
+
+      // Signing in with new password works cleanly
+      const newSession = await container.authService.login(
+        { email: 'student-login@jamb.edu.ng', password: 'NewStrongPassword456!' },
+        meta,
+      );
+      assert.equal(newSession.user.email, 'student-login@jamb.edu.ng');
     } finally {
       await container.close();
     }

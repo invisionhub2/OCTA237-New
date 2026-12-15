@@ -32,6 +32,7 @@ export default function BillingView() {
   const [transactions, setTransactions] = useState<readonly PaymentTransactionRecord[]>([]);
   const [provider, setProvider] = useState<PaymentProviderKey>('paystack');
   const [pendingTx, setPendingTx] = useState<PaymentTransactionRecord | null>(null);
+  const [pendingTxMode, setPendingTxMode] = useState<'live' | 'sandbox' | null>(null);
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -113,6 +114,7 @@ export default function BillingView() {
         idempotencyKey: crypto.randomUUID(),
       });
       setPendingTx(res.transaction);
+      setPendingTxMode(res.providerMode);
       setStatusMsg(
         `Checkout initialized (${res.providerMode} mode) for ref ${res.transaction.providerReference}. Entitlement activates strictly after verified provider webhook.`,
       );
@@ -136,6 +138,7 @@ export default function BillingView() {
         providerReference: tx.providerReference,
       });
       setPendingTx(null);
+      setPendingTxMode(null);
       setStatusMsg(
         `Webhook verified (${outcome.status}) — subscription activated transactionally.`,
       );
@@ -252,15 +255,29 @@ export default function BillingView() {
               Pending Checkout · {pendingTx.provider.toUpperCase()} ({pendingTx.providerReference})
             </p>
             <p className="text-xs text-ink-secondary">
-              In production, {pendingTx.provider} posts a signed webhook to{' '}
-              <span className="font-mono">/api/v1/billing/webhooks/{pendingTx.provider}</span>.
-              Verify the sandbox webhook signature below to activate entitlement transactionally.
+              {pendingTxMode === 'sandbox'
+                ? `In production, ${pendingTx.provider} posts a signed webhook to /api/v1/billing/webhooks/${pendingTx.provider}. Verify the sandbox webhook signature below to activate entitlement transactionally.`
+                : `Complete payment on ${pendingTx.provider}; your subscription activates automatically once the signed provider webhook is verified.`}
             </p>
           </div>
-          <Button size="sm" onClick={() => void handleConfirmWebhook(pendingTx)} disabled={loading}>
-            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            Verify signed webhook &amp; activate
-          </Button>
+          {pendingTxMode === 'sandbox' ? (
+            <Button
+              size="sm"
+              onClick={() => void handleConfirmWebhook(pendingTx)}
+              disabled={loading}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              Verify signed webhook &amp; activate
+            </Button>
+          ) : pendingTx.authorizationUrl ? (
+            <a
+              href={pendingTx.authorizationUrl}
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-accent px-3.5 py-2 text-xs font-semibold text-white hover:opacity-95"
+            >
+              Continue to {pendingTx.provider} checkout
+            </a>
+          ) : null}
         </div>
       ) : null}
 

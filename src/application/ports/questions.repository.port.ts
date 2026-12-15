@@ -62,6 +62,10 @@ export interface QuestionRepository {
   findByCode(questionCode: string): Promise<Question | null>;
   findDetailById(id: string, includeDrafts: boolean): Promise<QuestionWithActiveVersion | null>;
   listPaginated(params: QuestionFilterParams): Promise<CursorPage<QuestionWithActiveVersion>>;
+  listAllPublishedForSubject(
+    subjectId: string,
+    topicFilterIds?: readonly string[],
+  ): Promise<readonly QuestionWithActiveVersion[]>;
   listVersions(questionId: string, includeDrafts: boolean): Promise<readonly QuestionVersion[]>;
   findVersionById(versionId: string): Promise<QuestionVersion | null>;
   findDraftVersion(questionId: string): Promise<QuestionVersion | null>;

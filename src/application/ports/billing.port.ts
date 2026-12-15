@@ -28,21 +28,32 @@ export interface ParsedWebhookEvent {
   readonly providerReference: string;
   readonly isSuccessfulCharge: boolean;
   readonly amountNgnKobo: number | null;
+  readonly currency: string | null;
   readonly metadata: Readonly<Record<string, unknown>>;
+}
+
+export interface ProviderTransactionVerification {
+  readonly verified: boolean;
+  readonly amountNgnKobo: number | null;
+  readonly currency: string | null;
+  readonly status: string;
 }
 
 export interface PaymentProviderAdapter {
   readonly providerKey: PaymentProviderKey;
+  isLiveConfigured(): boolean;
   initializeTransaction(request: PaymentInitRequest): Promise<PaymentInitResponse>;
   verifyWebhookSignature(
     rawBody: string,
     headers: Readonly<Record<string, string | undefined>>,
   ): boolean;
   parseWebhookPayload(rawBody: string): ParsedWebhookEvent;
+  verifyTransaction(providerReference: string): Promise<ProviderTransactionVerification>;
 }
 
 export interface PaymentProviderRegistry {
   getProvider(key: PaymentProviderKey): PaymentProviderAdapter;
+  isSandboxAllowed(): boolean;
   getPaystackSandboxSignature(rawBody: string): string;
   getFlutterwaveSandboxVerifHash(): string;
 }

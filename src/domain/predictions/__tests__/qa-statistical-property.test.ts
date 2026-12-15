@@ -166,8 +166,13 @@ describe('Phase 16 — Statistical Reference & Property-Based Verification', () 
         strategy: strategies[trial % strategies.length]!,
         minTrainYears: 3,
       });
-      assert.ok(backtest.brierScore >= 0 && backtest.brierScore <= 1);
-      assert.ok(backtest.top3HitRate >= 0 && backtest.top3HitRate <= 1);
+      assert.equal(backtest.evaluationStatus, 'EVALUATED');
+      assert.ok(
+        backtest.brierScore !== null && backtest.brierScore >= 0 && backtest.brierScore <= 1,
+      );
+      assert.ok(
+        backtest.top3HitRate !== null && backtest.top3HitRate >= 0 && backtest.top3HitRate <= 1,
+      );
     }
   });
 

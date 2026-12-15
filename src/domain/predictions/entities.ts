@@ -46,13 +46,15 @@ export interface CalibrationBin {
 }
 
 export interface BacktestMetrics {
+  readonly evaluationStatus: 'EVALUATED' | 'INSUFFICIENT_EVIDENCE';
+  readonly diagnosticReason: string | null;
   readonly foldsEvaluated: number;
   readonly evaluationYears: readonly number[];
-  readonly brierScore: number;
-  readonly logLoss: number;
-  readonly meanAbsoluteError: number;
-  readonly top3HitRate: number;
-  readonly baselineBrierScore: number;
+  readonly brierScore: number | null;
+  readonly logLoss: number | null;
+  readonly meanAbsoluteError: number | null;
+  readonly top3HitRate: number | null;
+  readonly baselineBrierScore: number | null;
   readonly calibrationCurve: readonly CalibrationBin[];
 }
 

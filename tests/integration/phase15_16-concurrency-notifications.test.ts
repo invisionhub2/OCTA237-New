@@ -35,7 +35,10 @@ import {
   InMemoryCbtRepository,
   InMemoryPhase914Store,
 } from '../../src/infrastructure/persistence/memory/phase9_14.memory-repositories.ts';
-import { InMemoryNotificationRepository } from '../../src/infrastructure/persistence/memory/phase15.memory-repositories.ts';
+import {
+  InMemoryJobDeadLetterRepository,
+  InMemoryNotificationRepository,
+} from '../../src/infrastructure/persistence/memory/phase15.memory-repositories.ts';
 import { InProcessJobQueueAdapter } from '../../src/infrastructure/queue/in-process-job-queue.ts';
 import {
   generateSessionToken,
@@ -80,7 +83,8 @@ function buildTestEnvironment() {
   const logger = new ConsoleLogger(LogLevel.ERROR);
   const eventBus = new InMemoryEventBus(logger);
   const cache = new VersionedMemoryCache(100);
-  const jobQueue = new InProcessJobQueueAdapter(logger);
+  const deadLetterRepo = new InMemoryJobDeadLetterRepository();
+  const jobQueue = new InProcessJobQueueAdapter(logger, deadLetterRepo);
   const emailProvider = new ControllableEmailProvider();
 
   const cryptoPort = {
@@ -147,6 +151,7 @@ function buildTestEnvironment() {
     cbtService,
     notificationService,
     notificationRepo,
+    deadLetterRepo,
     jobQueue,
     emailProvider,
     paymentProviders,
@@ -223,6 +228,8 @@ describe('Phase 15 & 16 — Concurrency, Event Outbox, Retry/DLQ & Throughput', 
       data: {
         id: 'evt_concurrent_1',
         reference: checkout.transaction.providerReference,
+        amount: checkout.transaction.amountNgnKobo,
+        currency: 'NGN',
         status: 'success',
       },
     });
@@ -370,6 +377,66 @@ describe('Phase 15 & 16 — Concurrency, Event Outbox, Retry/DLQ & Throughput', 
     assert.equal(outcomes.length, 200);
     assert.ok(elapsedMs < 3000, `Expected 200 concurrent saves < 3000ms, got ${elapsedMs}ms`);
 
+    await env.jobQueue.close();
+  });
+
+  it('automatically dispatches pending and backoff-due outbox entries via background poller and retains DLQ across restarts', async () => {
+    const env = buildTestEnvironment();
+    const studentAuth = await env.authService.register(
+      {
+        email: 'outbox-poller@jamb.edu.ng',
+        password: 'StrongPassword123!',
+        fullName: 'Poller User',
+      },
+      { ipAddress: null, userAgent: null, correlationId: 'corr-outbox-0' },
+    );
+
+    const created = await env.notificationRepo.createOutboxEvent({
+      eventType: 'auth.user_registered',
+      correlationId: 'corr-outbox-1',
+      idempotencyKey: 'outbox:poller-test-1',
+      payload: {
+        recipientUserId: studentAuth.user.id,
+        templateKey: 'welcome_registered',
+      },
+    });
+    assert.equal(created.isDuplicate, false);
+    assert.equal(await env.notificationRepo.countPendingOutboxEvents(), 1);
+
+    // Simulate failed attempt scheduled for immediate retry
+    await env.notificationRepo.markOutboxFailed(
+      created.record.id,
+      'Transient dispatch failure',
+      new Date(Date.now() - 1000).toISOString(),
+    );
+
+    const stopPoller = env.notificationService.startOutboxPoller(500);
+    try {
+      await waitFor(
+        async () => (await env.notificationRepo.countPendingOutboxEvents()) === 0,
+        3000,
+      );
+      await waitFor(() => env.emailProvider.sentRequests.length === 1, 3000);
+    } finally {
+      stopPoller();
+    }
+
+    // Verify DLQ entries persist even if queue adapter is replaced (restart simulation)
+    await env.deadLetterRepo.recordDeadLetter({
+      queueName: 'notifications-dispatch',
+      idempotencyKey: 'restart-persist-1',
+      payload: { notificationId: 'n1' },
+      errorMessage: 'Persisted before restart',
+      attemptsMade: 3,
+    });
+    const freshQueueAfterRestart = new InProcessJobQueueAdapter(
+      new ConsoleLogger(LogLevel.ERROR),
+      env.deadLetterRepo,
+    );
+    const recoveredDlqs = await freshQueueAfterRestart.listDeadLetters('notifications-dispatch');
+    assert.equal(recoveredDlqs.length, 1);
+    assert.equal(recoveredDlqs[0]!.idempotencyKey, 'restart-persist-1');
+    await freshQueueAfterRestart.close();
     await env.jobQueue.close();
   });
 });

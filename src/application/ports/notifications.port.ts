@@ -34,10 +34,17 @@ export interface NotificationRepository {
     readonly payload: Readonly<Record<string, unknown>>;
   }): Promise<{ readonly record: DomainOutboxRecord; readonly isDuplicate: boolean }>;
 
-  listPendingOutboxEvents(limit: number): Promise<readonly DomainOutboxRecord[]>;
+  listPendingOutboxEvents(
+    limit: number,
+    options?: { readonly includeFutureBackoff?: boolean },
+  ): Promise<readonly DomainOutboxRecord[]>;
   countPendingOutboxEvents(): Promise<number>;
   markOutboxDispatched(outboxId: string): Promise<void>;
-  markOutboxFailed(outboxId: string, errorMessage: string): Promise<void>;
+  markOutboxFailed(
+    outboxId: string,
+    errorMessage: string,
+    nextAttemptAtIso?: string,
+  ): Promise<void>;
 
   createNotificationIfNew(params: {
     readonly recipientUserId: string;

@@ -16,18 +16,54 @@ import type {
   QuestionOption,
 } from '../../domain/questions/entities.ts';
 
+export type ExtractionSupportedContentType =
+  'text/plain' | 'text/markdown' | 'application/pdf' | 'image/png' | 'image/jpeg';
+
 export interface OcrExtractionInput {
   readonly sourceFilename: string;
-  readonly contentType:
-    'text/plain' | 'text/markdown' | 'application/pdf' | 'image/png' | 'image/jpeg';
+  readonly contentType: ExtractionSupportedContentType;
   readonly rawTextContent?: string;
   readonly base64ImagePayload?: string;
+  readonly sourceBytes?: Uint8Array;
   readonly chunkSize: number;
+}
+
+export interface OcrSourceInspection {
+  readonly contentType: ExtractionSupportedContentType;
+  readonly byteSize: number;
+  readonly pageCount: number;
+  readonly sha256: string;
+  readonly binaryBytes: Uint8Array | null;
+}
+
+export interface OcrExtractionResult {
+  readonly pageCount: number;
+  readonly segments: readonly LayoutSegment[];
 }
 
 export interface OcrProviderPort {
   readonly providerName: string;
+  inspectSource(input: {
+    readonly sourceFilename: string;
+    readonly contentType: ExtractionSupportedContentType;
+    readonly rawTextContent?: string;
+    readonly base64ImagePayload?: string;
+  }): OcrSourceInspection;
+  extractDocument?(input: OcrExtractionInput): Promise<OcrExtractionResult>;
   extractAndSegment(input: OcrExtractionInput): Promise<readonly LayoutSegment[]>;
+}
+
+export interface DocumentStoragePort {
+  saveSourceDocument(params: {
+    readonly storageKey: string;
+    readonly contentType: ExtractionSupportedContentType;
+    readonly data: Uint8Array;
+  }): Promise<{
+    readonly storageKey: string;
+    readonly byteSize: number;
+    readonly sha256: string;
+  }>;
+  readSourceDocument(storageKey: string): Promise<Uint8Array | null>;
 }
 
 export interface AiClassificationTopicContext {
@@ -52,6 +88,10 @@ export interface CreateExtractionJobInput {
   readonly idempotencyKey: string;
   readonly contentHash: string;
   readonly sourceFilename: string;
+  readonly contentType: OcrExtractionInput['contentType'];
+  readonly sourceByteSize: number;
+  readonly pageCount?: number;
+  readonly sourceStorageKey?: string | null;
   readonly examYear: number;
   readonly chunkSize: number;
   readonly concurrencyLimit: number;
@@ -94,6 +134,7 @@ export interface ExtractionRepository {
     readonly totalSegments?: number;
     readonly processedSegments?: number;
     readonly lastCheckpointIndex?: number;
+    readonly pageCount?: number;
     readonly attemptCount?: number;
     readonly errorMessage?: string | null;
   }): Promise<ExtractionJob>;

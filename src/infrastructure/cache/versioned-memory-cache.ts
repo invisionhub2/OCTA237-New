@@ -18,7 +18,7 @@ export class VersionedMemoryCache implements CachePort {
     this.maxEntries = maxEntries;
   }
 
-  public get<T>(key: string): T | undefined {
+  public async get<T>(key: string): Promise<T | undefined> {
     const entry = this.entries.get(key);
     if (entry === undefined) {
       return undefined;
@@ -30,7 +30,7 @@ export class VersionedMemoryCache implements CachePort {
     return entry.value as T;
   }
 
-  public set<T>(key: string, value: T, ttlMs: number): void {
+  public async set<T>(key: string, value: T, ttlMs: number): Promise<void> {
     if (this.entries.size >= this.maxEntries && !this.entries.has(key)) {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey !== undefined) {
@@ -43,11 +43,11 @@ export class VersionedMemoryCache implements CachePort {
     });
   }
 
-  public delete(key: string): void {
+  public async delete(key: string): Promise<void> {
     this.entries.delete(key);
   }
 
-  public deleteByPrefix(prefix: string): void {
+  public async deleteByPrefix(prefix: string): Promise<void> {
     for (const key of this.entries.keys()) {
       if (key.startsWith(prefix)) {
         this.entries.delete(key);
@@ -55,12 +55,12 @@ export class VersionedMemoryCache implements CachePort {
     }
   }
 
-  public getNamespaceVersion(namespace: string): number {
+  public async getNamespaceVersion(namespace: string): Promise<number> {
     return this.versions.get(namespace) ?? 1;
   }
 
-  public bumpNamespaceVersion(namespace: string): number {
-    const next = this.getNamespaceVersion(namespace) + 1;
+  public async bumpNamespaceVersion(namespace: string): Promise<number> {
+    const next = (this.versions.get(namespace) ?? 1) + 1;
     this.versions.set(namespace, next);
     return next;
   }

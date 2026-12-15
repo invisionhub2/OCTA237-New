@@ -19,6 +19,9 @@ export interface AiClassificationProposal {
   readonly suggestedCorrectOption: OptionKey;
 }
 
+export type ExtractionContentType =
+  'text/plain' | 'text/markdown' | 'application/pdf' | 'image/png' | 'image/jpeg';
+
 export interface ExtractionJob {
   readonly id: string;
   readonly subjectId: string;
@@ -26,6 +29,10 @@ export interface ExtractionJob {
   readonly idempotencyKey: string;
   readonly contentHash: string;
   readonly sourceFilename: string;
+  readonly contentType: ExtractionContentType;
+  readonly sourceByteSize: number;
+  readonly pageCount: number;
+  readonly sourceStorageKey: string | null;
   readonly examYear: number;
   readonly status: ExtractionJobStatus;
   readonly totalSegments: number;

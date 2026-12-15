@@ -2,15 +2,21 @@ import { and, desc, eq, gt, ilike, isNull, lt, or, sql } from 'drizzle-orm';
 import type {
   AuditLogRecord,
   AuditLogRepository,
+  AuthTransactionContext,
+  AuthUnitOfWork,
   CreateUserInput,
+  FailedLoginAttemptResult,
   PublicUser,
   SessionRecord,
   SessionRepository,
   UserRecord,
   UserRepository,
+  VerificationPurpose,
+  VerificationTokenRecord,
+  VerificationTokenRepository,
 } from '../../../application/ports/auth.repository.port.ts';
 import type { AppDatabase } from '../../../db/index.ts';
-import { auditLogs, sessions, users } from '../../../db/schema.ts';
+import { auditLogs, sessions, users, verificationTokens } from '../../../db/schema.ts';
 import type { Role } from '../../../domain/auth/rbac.ts';
 import { ConflictError, InternalError } from '../../../domain/errors/app-error.ts';
 import {
@@ -19,6 +25,8 @@ import {
   encodeCursor,
   type CursorPage,
 } from '../../../domain/pagination/cursor.ts';
+
+type DbExecutor = Pick<AppDatabase, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
 
 function mapUserRow(row: typeof users.$inferSelect): UserRecord {
   return {
@@ -30,6 +38,7 @@ function mapUserRow(row: typeof users.$inferSelect): UserRecord {
     isActive: row.isActive,
     failedLoginAttempts: row.failedLoginAttempts,
     lockedUntil: row.lockedUntil ? row.lockedUntil.toISOString() : null,
+    emailVerifiedAt: row.emailVerifiedAt ? row.emailVerifiedAt.toISOString() : null,
     lockVersion: row.lockVersion,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -43,6 +52,7 @@ function toPublicUser(row: typeof users.$inferSelect): PublicUser {
     fullName: row.fullName,
     role: row.role as Role,
     isActive: row.isActive,
+    emailVerified: row.emailVerifiedAt !== null,
     lockVersion: row.lockVersion,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -77,6 +87,18 @@ function mapAuditRow(row: typeof auditLogs.$inferSelect): AuditLogRecord {
   };
 }
 
+function mapVerificationRow(row: typeof verificationTokens.$inferSelect): VerificationTokenRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    purpose: row.purpose as VerificationPurpose,
+    tokenHash: row.tokenHash,
+    expiresAt: row.expiresAt.toISOString(),
+    consumedAt: row.consumedAt ? row.consumedAt.toISOString() : null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
 function getPgErrorCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null) {
     return undefined;
@@ -97,9 +119,9 @@ function getPgErrorCode(error: unknown): string | undefined {
 }
 
 export class DrizzleUserRepository implements UserRepository {
-  private readonly db: AppDatabase;
+  private readonly db: DbExecutor;
 
-  constructor(db: AppDatabase) {
+  constructor(db: DbExecutor) {
     this.db = db;
   }
 
@@ -162,34 +184,39 @@ export class DrizzleUserRepository implements UserRepository {
   }
 
   public async bootstrapAdminAtomically(input: CreateUserInput): Promise<UserRecord> {
+    const runWithExecutor = async (exec: DbExecutor): Promise<UserRecord> => {
+      await exec.execute(sql`SELECT pg_advisory_xact_lock(99991111)`);
+      const [existing] = await exec
+        .select({ id: users.id })
+        .from(users)
+        .where(or(eq(users.role, 'super_admin'), eq(users.role, 'curriculum_admin')))
+        .limit(1);
+
+      if (existing) {
+        throw new ConflictError('An administrator account has already been configured.');
+      }
+
+      const [row] = await exec
+        .insert(users)
+        .values({
+          email: input.email.toLowerCase(),
+          fullName: input.fullName,
+          passwordHash: input.passwordHash,
+          role: input.role,
+        })
+        .returning();
+
+      if (!row) {
+        throw new InternalError('Admin bootstrap insertion failed.');
+      }
+      return mapUserRow(row);
+    };
+
     try {
-      return await this.db.transaction(async (tx) => {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(99991111)`);
-        const [existing] = await tx
-          .select({ id: users.id })
-          .from(users)
-          .where(or(eq(users.role, 'super_admin'), eq(users.role, 'curriculum_admin')))
-          .limit(1);
-
-        if (existing) {
-          throw new ConflictError('An administrator account has already been configured.');
-        }
-
-        const [row] = await tx
-          .insert(users)
-          .values({
-            email: input.email.toLowerCase(),
-            fullName: input.fullName,
-            passwordHash: input.passwordHash,
-            role: input.role,
-          })
-          .returning();
-
-        if (!row) {
-          throw new InternalError('Admin bootstrap insertion failed.');
-        }
-        return mapUserRow(row);
-      });
+      if ('transaction' in this.db && typeof (this.db as AppDatabase).transaction === 'function') {
+        return await (this.db as AppDatabase).transaction(async (tx) => runWithExecutor(tx));
+      }
+      return await runWithExecutor(this.db);
     } catch (error) {
       if (error instanceof ConflictError || error instanceof InternalError) {
         throw error;
@@ -201,16 +228,32 @@ export class DrizzleUserRepository implements UserRepository {
     }
   }
 
-  public async recordFailedLogin(userId: string, lockedUntil: string | null): Promise<void> {
+  public async recordFailedLoginAttempt(
+    userId: string,
+    maxAttempts: number,
+    lockDurationMs: number,
+  ): Promise<FailedLoginAttemptResult> {
     try {
-      await this.db
+      const [row] = await this.db
         .update(users)
         .set({
           failedLoginAttempts: sql`${users.failedLoginAttempts} + 1`,
-          lockedUntil: lockedUntil ? new Date(lockedUntil) : null,
+          lockedUntil: sql`CASE WHEN ${users.failedLoginAttempts} + 1 >= ${maxAttempts} THEN NOW() + (${lockDurationMs} * interval '1 millisecond') ELSE ${users.lockedUntil} END`,
           updatedAt: new Date(),
         })
-        .where(eq(users.id, userId));
+        .where(eq(users.id, userId))
+        .returning({
+          failedLoginAttempts: users.failedLoginAttempts,
+          lockedUntil: users.lockedUntil,
+        });
+
+      const attempts = row?.failedLoginAttempts ?? 0;
+      const lockedUntil = row?.lockedUntil ? row.lockedUntil.toISOString() : null;
+      return {
+        failedLoginAttempts: attempts,
+        lockedUntil,
+        justLocked: attempts >= maxAttempts && lockedUntil !== null,
+      };
     } catch (error) {
       throw new InternalError('Failed to record login attempt.', error);
     }
@@ -228,6 +271,45 @@ export class DrizzleUserRepository implements UserRepository {
         .where(eq(users.id, userId));
     } catch (error) {
       throw new InternalError('Failed to reset login attempts.', error);
+    }
+  }
+
+  public async updatePasswordAndUnlock(
+    userId: string,
+    passwordHash: string,
+  ): Promise<UserRecord | null> {
+    try {
+      const [row] = await this.db
+        .update(users)
+        .set({
+          passwordHash,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          lockVersion: sql`${users.lockVersion} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, userId))
+        .returning();
+      return row ? mapUserRow(row) : null;
+    } catch (error) {
+      throw new InternalError('Failed to update user password.', error);
+    }
+  }
+
+  public async markEmailVerified(userId: string): Promise<UserRecord | null> {
+    try {
+      const [row] = await this.db
+        .update(users)
+        .set({
+          emailVerifiedAt: sql`COALESCE(${users.emailVerifiedAt}, NOW())`,
+          lockVersion: sql`${users.lockVersion} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, userId))
+        .returning();
+      return row ? mapUserRow(row) : null;
+    } catch (error) {
+      throw new InternalError('Failed to mark email verified.', error);
     }
   }
 
@@ -327,9 +409,9 @@ export class DrizzleUserRepository implements UserRepository {
 }
 
 export class DrizzleSessionRepository implements SessionRepository {
-  private readonly db: AppDatabase;
+  private readonly db: DbExecutor;
 
-  constructor(db: AppDatabase) {
+  constructor(db: DbExecutor) {
     this.db = db;
   }
 
@@ -403,9 +485,9 @@ export class DrizzleSessionRepository implements SessionRepository {
 }
 
 export class DrizzleAuditLogRepository implements AuditLogRepository {
-  private readonly db: AppDatabase;
+  private readonly db: DbExecutor;
 
-  constructor(db: AppDatabase) {
+  constructor(db: DbExecutor) {
     this.db = db;
   }
 
@@ -491,5 +573,97 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
     } catch (error) {
       throw new InternalError('Failed to query audit logs.', error);
     }
+  }
+}
+
+export class DrizzleVerificationTokenRepository implements VerificationTokenRepository {
+  private readonly db: DbExecutor;
+
+  constructor(db: DbExecutor) {
+    this.db = db;
+  }
+
+  public async createToken(params: {
+    readonly userId: string;
+    readonly purpose: VerificationPurpose;
+    readonly tokenHash: string;
+    readonly expiresAt: string;
+  }): Promise<VerificationTokenRecord> {
+    try {
+      const [row] = await this.db
+        .insert(verificationTokens)
+        .values({
+          userId: params.userId,
+          purpose: params.purpose,
+          tokenHash: params.tokenHash,
+          expiresAt: new Date(params.expiresAt),
+        })
+        .returning();
+      if (!row) {
+        throw new InternalError('Failed to persist verification token.');
+      }
+      return mapVerificationRow(row);
+    } catch (error) {
+      throw new InternalError('Failed to create verification token.', error);
+    }
+  }
+
+  public async consumeValidToken(params: {
+    readonly purpose: VerificationPurpose;
+    readonly tokenHash: string;
+  }): Promise<VerificationTokenRecord | null> {
+    try {
+      const [row] = await this.db
+        .update(verificationTokens)
+        .set({ consumedAt: new Date() })
+        .where(
+          and(
+            eq(verificationTokens.purpose, params.purpose),
+            eq(verificationTokens.tokenHash, params.tokenHash),
+            isNull(verificationTokens.consumedAt),
+            gt(verificationTokens.expiresAt, new Date()),
+          ),
+        )
+        .returning();
+      return row ? mapVerificationRow(row) : null;
+    } catch (error) {
+      throw new InternalError('Failed to consume verification token.', error);
+    }
+  }
+
+  public async invalidateActiveTokens(userId: string, purpose: VerificationPurpose): Promise<void> {
+    try {
+      await this.db
+        .update(verificationTokens)
+        .set({ consumedAt: new Date() })
+        .where(
+          and(
+            eq(verificationTokens.userId, userId),
+            eq(verificationTokens.purpose, purpose),
+            isNull(verificationTokens.consumedAt),
+          ),
+        );
+    } catch (error) {
+      throw new InternalError('Failed to invalidate active tokens.', error);
+    }
+  }
+}
+
+export class DrizzleAuthUnitOfWork implements AuthUnitOfWork {
+  private readonly db: AppDatabase;
+
+  constructor(db: AppDatabase) {
+    this.db = db;
+  }
+
+  public async runInTransaction<T>(fn: (ctx: AuthTransactionContext) => Promise<T>): Promise<T> {
+    return await this.db.transaction(async (tx) =>
+      fn({
+        users: new DrizzleUserRepository(tx),
+        sessions: new DrizzleSessionRepository(tx),
+        auditLogs: new DrizzleAuditLogRepository(tx),
+        verificationTokens: new DrizzleVerificationTokenRepository(tx),
+      }),
+    );
   }
 }

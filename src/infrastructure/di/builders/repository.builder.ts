@@ -1,8 +1,10 @@
 import type { AnalyticsRepository } from '../../../application/ports/analytics.port.ts';
 import type {
   AuditLogRepository,
+  AuthUnitOfWork,
   SessionRepository,
   UserRepository,
+  VerificationTokenRepository,
 } from '../../../application/ports/auth.repository.port.ts';
 import type { BillingRepository } from '../../../application/ports/billing.port.ts';
 import type { CbtRepository } from '../../../application/ports/cbt.port.ts';
@@ -11,6 +13,7 @@ import type {
   SyllabusRepository,
 } from '../../../application/ports/curriculum.repository.port.ts';
 import type { ExtractionRepository } from '../../../application/ports/extraction.ports.ts';
+import type { JobDeadLetterRepository } from '../../../application/ports/job-queue.port.ts';
 import type { MasteryRepository } from '../../../application/ports/mastery.port.ts';
 import type { MediaRepository } from '../../../application/ports/media.port.ts';
 import type { NotificationRepository } from '../../../application/ports/notifications.port.ts';
@@ -22,14 +25,19 @@ import { createDrizzleDb } from '../../../db/index.ts';
 import type { ServerRawEnvSource } from '../../config/server-env.ts';
 import {
   DrizzleAuditLogRepository,
+  DrizzleAuthUnitOfWork,
   DrizzleSessionRepository,
   DrizzleUserRepository,
+  DrizzleVerificationTokenRepository,
 } from '../../persistence/drizzle/auth.repositories.ts';
 import {
   DrizzleSubjectRepository,
   DrizzleSyllabusRepository,
 } from '../../persistence/drizzle/curriculum.repositories.ts';
-import { DrizzleNotificationRepository } from '../../persistence/drizzle/phase15.repositories.ts';
+import {
+  DrizzleJobDeadLetterRepository,
+  DrizzleNotificationRepository,
+} from '../../persistence/drizzle/phase15.repositories.ts';
 import {
   DrizzleExtractionRepository,
   DrizzleMediaRepository,
@@ -45,13 +53,18 @@ import {
 } from '../../persistence/drizzle/phase9_14.repositories.ts';
 import {
   InMemoryAuditLogRepository,
+  InMemoryAuthUnitOfWork,
   InMemoryCurriculumStore,
   InMemorySessionRepository,
   InMemorySubjectRepository,
   InMemorySyllabusRepository,
   InMemoryUserRepository,
+  InMemoryVerificationTokenRepository,
 } from '../../persistence/memory/in-memory.repositories.ts';
-import { InMemoryNotificationRepository } from '../../persistence/memory/phase15.memory-repositories.ts';
+import {
+  InMemoryJobDeadLetterRepository,
+  InMemoryNotificationRepository,
+} from '../../persistence/memory/phase15.memory-repositories.ts';
 import {
   InMemoryExtractionRepository,
   InMemoryMediaRepository,
@@ -72,6 +85,8 @@ export interface RepositoryBundle {
   readonly users: UserRepository;
   readonly sessions: SessionRepository;
   readonly auditLogs: AuditLogRepository;
+  readonly verificationTokens: VerificationTokenRepository;
+  readonly authUnitOfWork: AuthUnitOfWork;
   readonly subjects: SubjectRepository;
   readonly syllabuses: SyllabusRepository;
   readonly questions: QuestionRepository;
@@ -84,6 +99,7 @@ export interface RepositoryBundle {
   readonly billing: BillingRepository;
   readonly sync: OfflineSyncRepository;
   readonly notifications: NotificationRepository;
+  readonly deadLetters: JobDeadLetterRepository;
   readonly storageBackend: PersistenceBackend;
 }
 
@@ -97,6 +113,8 @@ export function buildRepositories(
       users: new DrizzleUserRepository(db),
       sessions: new DrizzleSessionRepository(db),
       auditLogs: new DrizzleAuditLogRepository(db),
+      verificationTokens: new DrizzleVerificationTokenRepository(db),
+      authUnitOfWork: new DrizzleAuthUnitOfWork(db),
       subjects: new DrizzleSubjectRepository(db),
       syllabuses: new DrizzleSyllabusRepository(db),
       questions: new DrizzleQuestionRepository(db),
@@ -109,18 +127,32 @@ export function buildRepositories(
       billing: new DrizzleBillingRepository(db),
       sync: new DrizzleOfflineSyncRepository(db),
       notifications: new DrizzleNotificationRepository(db),
+      deadLetters: new DrizzleJobDeadLetterRepository(db),
       storageBackend: 'postgres',
     };
   }
+
+  const users = new InMemoryUserRepository();
+  const sessions = new InMemorySessionRepository();
+  const auditLogs = new InMemoryAuditLogRepository();
+  const verificationTokens = new InMemoryVerificationTokenRepository();
+  const authUnitOfWork = new InMemoryAuthUnitOfWork({
+    users,
+    sessions,
+    auditLogs,
+    verificationTokens,
+  });
 
   const curriculumStore = new InMemoryCurriculumStore(true);
   const phase68Store = new InMemoryPhase68Store(curriculumStore, true);
   const phase914Store = new InMemoryPhase914Store(curriculumStore, phase68Store, true);
 
   return {
-    users: new InMemoryUserRepository(),
-    sessions: new InMemorySessionRepository(),
-    auditLogs: new InMemoryAuditLogRepository(),
+    users,
+    sessions,
+    auditLogs,
+    verificationTokens,
+    authUnitOfWork,
     subjects: new InMemorySubjectRepository(curriculumStore),
     syllabuses: new InMemorySyllabusRepository(curriculumStore),
     questions: new InMemoryQuestionRepository(phase68Store),
@@ -133,6 +165,7 @@ export function buildRepositories(
     billing: new InMemoryBillingRepository(phase914Store),
     sync: new InMemoryOfflineSyncRepository(phase914Store),
     notifications: new InMemoryNotificationRepository(),
+    deadLetters: new InMemoryJobDeadLetterRepository(),
     storageBackend: 'memory',
   };
 }

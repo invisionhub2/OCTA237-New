@@ -37,6 +37,12 @@ export async function enqueueOfflineOperation(operation: OfflineOutboxOperation)
   }
 }
 
+let cookieSessionActive = false;
+
+export function setOfflineSyncSessionActive(active: boolean): void {
+  cookieSessionActive = active;
+}
+
 /**
  * Flushes pending outbox operations in bounded batches with deterministic conflict resolution.
  */
@@ -45,7 +51,7 @@ export async function flushOfflineOutbox(): Promise<SyncFlushSummary> {
   const pending = allEntries.filter((e) => e.status === 'PENDING');
   if (
     pending.length === 0 ||
-    !getAuthToken() ||
+    (!getAuthToken() && !cookieSessionActive) ||
     (typeof navigator !== 'undefined' && !navigator.onLine)
   ) {
     return {
@@ -101,6 +107,8 @@ export async function flushOfflineOutbox(): Promise<SyncFlushSummary> {
 }
 
 export const offlineSyncAdapter: BrowserOfflineSyncPort = {
+  setSessionActive: setOfflineSyncSessionActive,
   enqueueOperation: enqueueOfflineOperation,
   flushOutbox: flushOfflineOutbox,
+  listStudyNotes: () => apiClient.listStudyNotes(),
 };

@@ -17,6 +17,7 @@ import {
   hashSessionToken,
   verifyPassword,
 } from '../../security/password.ts';
+import type { ServerRuntimeConfig } from '../../config/server-env.ts';
 import type { ProviderBundle } from './provider.builder.ts';
 import type { RepositoryBundle } from './repository.builder.ts';
 
@@ -38,6 +39,7 @@ export interface ServiceBundle {
 export function buildApplicationServices(
   repos: RepositoryBundle,
   providers: ProviderBundle,
+  config?: Pick<ServerRuntimeConfig, 'appBaseUrl' | 'isStrictProduction'>,
 ): ServiceBundle {
   const cryptoPort = {
     hashPassword,
@@ -51,6 +53,11 @@ export function buildApplicationServices(
     users: repos.users,
     sessions: repos.sessions,
     auditLogs: repos.auditLogs,
+    verificationTokens: repos.verificationTokens,
+    unitOfWork: repos.authUnitOfWork,
+    emailProvider: providers.emailProvider,
+    appBaseUrl: config?.appBaseUrl ?? 'http://localhost:3000',
+    isSandboxEnvironment: !(config?.isStrictProduction ?? false),
     crypto: cryptoPort,
     eventBus: providers.eventBus,
   });
@@ -81,6 +88,7 @@ export function buildApplicationServices(
     questions: repos.questions,
     ocrProvider: providers.ocrProvider,
     aiClassifier: providers.aiClassifier,
+    documentStorage: providers.documentStorage,
     jobQueue: providers.jobQueue,
     auditLogs: repos.auditLogs,
     eventBus: providers.eventBus,
@@ -112,6 +120,8 @@ export function buildApplicationServices(
     billingService,
     eventBus: providers.eventBus,
     crypto: cryptoPort,
+    auditLogs: repos.auditLogs,
+    subjectRepo: repos.subjects,
   });
 
   const analyticsService = new AnalyticsService({
@@ -122,6 +132,8 @@ export function buildApplicationServices(
     cache: providers.cache,
     eventBus: providers.eventBus,
     crypto: cryptoPort,
+    jobQueue: providers.jobQueue,
+    logger: providers.logger,
   });
 
   const predictionService = new PredictionService({

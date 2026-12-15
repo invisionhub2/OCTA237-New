@@ -16,11 +16,13 @@ import {
   type BrowserMonitoringGateway,
   type BrowserOfflineSyncGateway,
 } from '../../application/ports/browser-workspace.port.ts';
+import type { OfflinePackDownloadRecord } from '../../application/ports/cbt.port.ts';
 import type { DeadLetterJobRecord } from '../../application/ports/job-queue.port.ts';
 import type {
   ErrorMonitorRecord,
   MetricsSnapshot,
 } from '../../application/ports/notifications.port.ts';
+import type { StudyNoteRecord } from '../../application/ports/sync.port.ts';
 import type { SessionAuthResult } from '../../application/services/auth.service.ts';
 import type { SyllabusTreeResponse } from '../../application/services/curriculum.service.ts';
 import type { MediaAssetWithVariants } from '../../application/services/media.service.ts';
@@ -112,6 +114,7 @@ async function request<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    'X-Requested-With': 'octa237',
   };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -123,6 +126,7 @@ async function request<T>(
   const response = await fetch(resolveApiUrl(path), {
     method: options.method ?? 'GET',
     headers,
+    credentials: 'include',
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     signal: options.signal,
   });
@@ -192,15 +196,35 @@ export const apiClient: BrowserAuthGateway &
   login: (body: { email: string; password: string }) =>
     request<SessionAuthResult>('/auth/login', { method: 'POST', body }),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
+  requestEmailVerification: () =>
+    request<{
+      readonly status: 'SENT' | 'ALREADY_VERIFIED' | 'SANDBOX_PREVIEW';
+      readonly deliveryMode: 'live' | 'sandbox';
+      readonly verificationToken?: string;
+    }>('/auth/verify-email/request', { method: 'POST' }),
+  confirmEmailVerification: (token: string) =>
+    request<{ readonly user: PublicUser }>('/auth/verify-email/confirm', {
+      method: 'POST',
+      body: { token },
+    }),
+  requestPasswordReset: (email: string) =>
+    request<{
+      readonly accepted: true;
+      readonly message: string;
+      readonly deliveryMode?: 'live' | 'sandbox';
+      readonly resetToken?: string;
+    }>('/auth/password-reset/request', {
+      method: 'POST',
+      body: { email },
+    }),
+  confirmPasswordReset: (token: string, newPassword: string) =>
+    request<{ readonly resetCompleted: true }>('/auth/password-reset/confirm', {
+      method: 'POST',
+      body: { token, newPassword },
+    }),
   getMe: () =>
     request<{
-      readonly user: {
-        readonly id: string;
-        readonly email: string;
-        readonly fullName: string;
-        readonly role: Role;
-        readonly isActive: boolean;
-      };
+      readonly user: PublicUser;
       readonly permissions: readonly Permission[];
     }>('/auth/me'),
 
@@ -470,7 +494,8 @@ export const apiClient: BrowserAuthGateway &
     }>(`/cbt/sessions/${sessionId}/answers`, { method: 'PUT', body }),
   submitCbtSession: (sessionId: string) =>
     request<ExamSessionDetail>(`/cbt/sessions/${sessionId}/submit`, { method: 'POST' }),
-  downloadOfflinePack: (subjectId: string, existingCount: number) =>
+  listOfflinePacks: () => request<readonly OfflinePackDownloadRecord[]>('/cbt/offline-packs'),
+  downloadOfflinePack: (subjectId: string) =>
     request<{
       readonly subjectId: string;
       readonly packVersion: string;
@@ -487,7 +512,9 @@ export const apiClient: BrowserAuthGateway &
         readonly correctOption: OptionKey;
         readonly explanationBlocks: readonly ContentBlock[];
       }[];
-    }>(`/cbt/offline-packs/${subjectId}${buildQuery({ existingCount })}`),
+    }>(`/cbt/offline-packs/${subjectId}`),
+  revokeOfflinePack: (subjectId: string) =>
+    request<void>(`/cbt/offline-packs/${subjectId}`, { method: 'DELETE' }),
 
   // Historical Analytics (Phase 10)
   getSubjectAnalytics: (subjectId: string) =>
@@ -546,6 +573,7 @@ export const apiClient: BrowserAuthGateway &
       readonly outcomes: readonly SyncOperationOutcome[];
       readonly serverEntitlements: EntitlementSnapshot;
     }>('/sync/batch', { method: 'POST', body: { operations } }),
+  listStudyNotes: () => request<readonly StudyNoteRecord[]>('/sync/notes'),
 
   // Notifications & Monitoring (Phase 15)
   listNotifications: () =>

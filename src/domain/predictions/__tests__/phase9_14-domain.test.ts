@@ -247,9 +247,10 @@ describe('Phases 9-14 Domain Rules & Statistical Algorithms', () => {
       syllabusWeightByTopicId: weights,
       strategy,
     });
+    assert.equal(backtest.evaluationStatus, 'EVALUATED');
     assert.ok(backtest.foldsEvaluated >= 2);
-    assert.ok(backtest.brierScore >= 0 && backtest.brierScore <= 1);
-    assert.ok(backtest.logLoss > 0);
+    assert.ok(backtest.brierScore !== null && backtest.brierScore >= 0 && backtest.brierScore <= 1);
+    assert.ok(backtest.logLoss !== null && backtest.logLoss > 0);
     assert.equal(backtest.calibrationCurve.length, 3);
   });
 

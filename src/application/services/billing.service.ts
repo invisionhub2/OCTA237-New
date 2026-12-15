@@ -15,13 +15,9 @@ import {
   ValidationError,
 } from '../../domain/errors/app-error.ts';
 import type { AuditLogRepository } from '../ports/auth.repository.port.ts';
-import type { BillingRepository, PaymentProviderAdapter } from '../ports/billing.port.ts';
+import type { BillingRepository, PaymentProviderRegistry } from '../ports/billing.port.ts';
 import type { EventBus } from '../ports/event-bus.port.ts';
 import type { SecurityCryptoPort } from '../ports/security.port.ts';
-
-export interface PaymentProviderRegistry {
-  getProvider(key: PaymentProviderKey): PaymentProviderAdapter;
-}
 
 export class BillingService {
   private readonly billingRepo: BillingRepository;
@@ -54,7 +50,7 @@ export class BillingService {
     readonly entitlements: EntitlementSnapshot;
     readonly transactions: readonly PaymentTransactionRecord[];
   }> {
-    assertCan(actor, Permission.BILLING_MANAGE);
+    assertCan(actor, Permission.BILLING_READ_OWN);
     const [plans, subscription, transactions, entitlements] = await Promise.all([
       this.billingRepo.listPlans(),
       this.billingRepo.findActiveOrLatestSubscription(actor.id),
@@ -91,7 +87,7 @@ export class BillingService {
     readonly transaction: PaymentTransactionRecord;
     readonly providerMode: 'live' | 'sandbox';
   }> {
-    assertCan(actor, Permission.BILLING_MANAGE, correlationId);
+    assertCan(actor, Permission.BILLING_CHECKOUT, correlationId);
     if (input.planCode === 'free') {
       throw new ValidationError(
         'Free tier does not require paid checkout.',
@@ -102,7 +98,14 @@ export class BillingService {
 
     const existingTx = await this.billingRepo.findTransactionByIdempotencyKey(input.idempotencyKey);
     if (existingTx) {
-      return { transaction: existingTx, providerMode: 'sandbox' };
+      if (existingTx.userId !== actor.id) {
+        throw new AuthorizationError(
+          'Idempotency key belongs to another user account.',
+          correlationId,
+        );
+      }
+      const mode = existingTx.metadata.providerMode === 'live' ? 'live' : 'sandbox';
+      return { transaction: existingTx, providerMode: mode };
     }
 
     const plan = await this.billingRepo.findPlanByCode(input.planCode);
@@ -149,6 +152,7 @@ export class BillingService {
         provider: input.provider,
         planCode: plan.code,
         amountNgnKobo: plan.priceNgnKobo,
+        providerMode: initialized.providerMode,
       },
     });
 
@@ -157,7 +161,8 @@ export class BillingService {
 
   /**
    * Authoritative webhook verification & persist-before-process deduplication pipeline.
-   * Subscriptions are ONLY activated after cryptographic signature verification + transaction lookup.
+   * Subscriptions are ONLY activated after cryptographic signature verification,
+   * strict amount/currency validation, and (in live mode) provider transaction verify API confirmation.
    */
   public async processProviderWebhook(params: {
     readonly provider: PaymentProviderKey;
@@ -179,7 +184,6 @@ export class BillingService {
 
     const parsed = adapter.parseWebhookPayload(params.rawBody);
 
-    // Persist-before-process + deduplication guard
     const { record: webhookRecord, isDuplicate } = await this.billingRepo.recordWebhookEventIfNew({
       provider: params.provider,
       externalEventId: parsed.externalEventId,
@@ -207,14 +211,51 @@ export class BillingService {
       throw new NotFoundError('PaymentTransaction', parsed.providerReference, params.correlationId);
     }
 
-    if (parsed.amountNgnKobo !== null && parsed.amountNgnKobo < tx.amountNgnKobo) {
+    let authoritativeAmount = parsed.amountNgnKobo;
+    let authoritativeCurrency = parsed.currency;
+
+    if (adapter.isLiveConfigured()) {
+      const verification = await adapter.verifyTransaction(parsed.providerReference);
+      if (!verification.verified) {
+        await this.billingRepo.markWebhookProcessed(
+          webhookRecord.id,
+          'FAILED',
+          `Live provider verification returned status '${verification.status}'.`,
+        );
+        throw new ValidationError(
+          'Provider transaction verification failed.',
+          undefined,
+          params.correlationId,
+        );
+      }
+      authoritativeAmount = verification.amountNgnKobo ?? authoritativeAmount;
+      authoritativeCurrency = verification.currency ?? authoritativeCurrency;
+    }
+
+    if (
+      authoritativeCurrency &&
+      authoritativeCurrency.toUpperCase() !== tx.currency.toUpperCase()
+    ) {
       await this.billingRepo.markWebhookProcessed(
         webhookRecord.id,
         'FAILED',
-        'Webhook paid amount is less than initialized transaction amount.',
+        `Currency mismatch: expected ${tx.currency}, got ${authoritativeCurrency}.`,
       );
       throw new ValidationError(
-        'Payment amount mismatch detected.',
+        'Payment currency mismatch detected.',
+        undefined,
+        params.correlationId,
+      );
+    }
+
+    if (authoritativeAmount === null || authoritativeAmount < tx.amountNgnKobo) {
+      await this.billingRepo.markWebhookProcessed(
+        webhookRecord.id,
+        'FAILED',
+        'Webhook paid amount is missing or less than initialized transaction amount.',
+      );
+      throw new ValidationError(
+        'Payment amount verification failed.',
         undefined,
         params.correlationId,
       );
@@ -258,7 +299,7 @@ export class BillingService {
     actor: AuthenticatedActor,
     correlationId?: string,
   ): Promise<SubscriptionRecord> {
-    assertCan(actor, Permission.BILLING_MANAGE, correlationId);
+    assertCan(actor, Permission.BILLING_CHECKOUT, correlationId);
     const updated = await this.billingRepo.cancelSubscription(actor.id);
     await this.auditLogs.append({
       actorId: actor.id,

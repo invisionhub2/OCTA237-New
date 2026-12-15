@@ -54,6 +54,9 @@ export interface ServerRuntimeContainer {
   readonly createRateLimiter: RateLimiterFactory;
   readonly storageBackend: PersistenceBackend;
   readonly queueBackend: QueueBackend;
+  readonly appBaseUrl: string;
+  readonly cookieSecureOverride: boolean | null;
+  readonly isStrictProduction: boolean;
   checkPersistenceHealth(): Promise<PersistenceHealthStatus>;
   close(): Promise<void>;
 }

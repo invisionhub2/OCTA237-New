@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConfigurationError, NotFoundError } from './src/domain/errors/app-error.ts';
+import { parseServerConfig } from './src/infrastructure/config/server-env.ts';
 import { createAppContainer } from './src/infrastructure/di/container.ts';
 import { serializeHttpError } from './src/server/http/error-mapper.ts';
 import {
@@ -21,7 +22,6 @@ async function startServer(): Promise<void> {
   const port = Number(process.env.PORT) || 3000;
   const isProduction = process.env.NODE_ENV === 'production';
 
-  app.set('trust proxy', 1);
   app.use(securityHeadersMiddleware);
   app.use(correlationIdMiddleware);
   app.use(
@@ -35,6 +35,8 @@ async function startServer(): Promise<void> {
 
   let container;
   try {
+    const runtimeConfig = parseServerConfig();
+    app.set('trust proxy', runtimeConfig.trustProxy);
     container = createAppContainer();
   } catch (error) {
     if (error instanceof ConfigurationError) {

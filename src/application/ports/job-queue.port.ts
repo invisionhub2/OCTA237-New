@@ -1,4 +1,5 @@
-export type QueueName = 'extraction-jobs' | 'media-processing' | 'notifications-dispatch';
+export type QueueName =
+  'extraction-jobs' | 'media-processing' | 'notifications-dispatch' | 'analytics-recompute';
 
 export interface EnqueueJobOptions {
   readonly idempotencyKey: string;
@@ -29,6 +30,19 @@ export interface JobQueueHealth {
   readonly backend: 'bullmq' | 'in-process';
   readonly activeWorkers: number;
   readonly deadLetterCount: number;
+}
+
+export interface JobDeadLetterRepository {
+  recordDeadLetter(params: {
+    readonly queueName: QueueName;
+    readonly idempotencyKey: string;
+    readonly payload: unknown;
+    readonly errorMessage: string;
+    readonly attemptsMade: number;
+  }): Promise<DeadLetterJobRecord>;
+  listDeadLetters(queueName?: QueueName): Promise<readonly DeadLetterJobRecord[]>;
+  countPendingDeadLetters(): Promise<number>;
+  consumeDeadLetterForRetry(deadLetterId: string): Promise<DeadLetterJobRecord | null>;
 }
 
 export interface JobQueuePort {

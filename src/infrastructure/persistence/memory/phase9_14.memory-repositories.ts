@@ -1,12 +1,18 @@
 import crypto from 'node:crypto';
 import type { AnalyticsRepository } from '../../../application/ports/analytics.port.ts';
 import type { BillingRepository } from '../../../application/ports/billing.port.ts';
-import type { CbtRepository } from '../../../application/ports/cbt.port.ts';
+import type {
+  CbtRepository,
+  CreateExamConfigInput,
+  OfflinePackDownloadRecord,
+  UpdateExamConfigInput,
+} from '../../../application/ports/cbt.port.ts';
 import type { MasteryRepository } from '../../../application/ports/mastery.port.ts';
 import type { PredictionRepository } from '../../../application/ports/prediction.port.ts';
 import type {
   OfflineSyncReceiptRecord,
   OfflineSyncRepository,
+  StudyNoteRecord,
 } from '../../../application/ports/sync.port.ts';
 import { buildSeedHistoricalObservations } from '../../../db/seed-data.ts';
 import type {
@@ -34,7 +40,11 @@ import type {
 } from '../../../domain/cbt/entities.ts';
 import { ExamMode } from '../../../domain/cbt/entities.ts';
 import { ExamSessionStatus } from '../../../domain/cbt/state-machine.ts';
-import { ConflictError, NotFoundError } from '../../../domain/errors/app-error.ts';
+import {
+  AuthorizationError,
+  ConflictError,
+  NotFoundError,
+} from '../../../domain/errors/app-error.ts';
 import type { StudentTopicMastery } from '../../../domain/mastery/entities.ts';
 import type { MasteryStrategyKey } from '../../../domain/mastery/strategies.ts';
 import type {
@@ -70,6 +80,8 @@ export class InMemoryPhase914Store {
   public readonly transactions = new Map<string, PaymentTransactionRecord>();
   public readonly webhookEvents = new Map<string, WebhookEventRecord>();
   public readonly syncReceipts = new Map<string, OfflineSyncReceiptRecord>();
+  public readonly offlinePacks = new Map<string, OfflinePackDownloadRecord>();
+  public readonly studyNotes = new Map<string, StudyNoteRecord>();
 
   public readonly curriculumStore: InMemoryCurriculumStore;
   public readonly phase68Store: InMemoryPhase68Store;
@@ -103,6 +115,9 @@ export class InMemoryPhase914Store {
     );
 
     for (const subject of subjectByCode.values()) {
+      const seededPublishedCount = Array.from(this.phase68Store.questions.values()).filter(
+        (q) => q.subjectId === subject.id && q.isActive,
+      ).length;
       const cfg: ExamConfig = {
         id: crypto.randomUUID(),
         slug: `${subject.code.toLowerCase()}-utme-mock-1`,
@@ -111,7 +126,7 @@ export class InMemoryPhase914Store {
         subjectCode: subject.code,
         mode: ExamMode.TIMED_MOCK,
         durationSeconds: 1800,
-        questionCount: 10,
+        questionCount: Math.max(1, Math.min(10, seededPublishedCount)),
         passMarkPercent: 50,
         topicFilterIds: [],
         difficultyMix: null,
@@ -149,14 +164,83 @@ export class InMemoryCbtRepository implements CbtRepository {
     this.store = store;
   }
 
-  public async listConfigs(subjectId?: string): Promise<readonly ExamConfig[]> {
+  public async listConfigs(
+    subjectId?: string,
+    includeInactive = false,
+  ): Promise<readonly ExamConfig[]> {
     return Array.from(this.store.examConfigs.values())
-      .filter((c) => c.isActive && (!subjectId || c.subjectId === subjectId))
+      .filter((c) => (includeInactive || c.isActive) && (!subjectId || c.subjectId === subjectId))
       .sort((a, b) => a.title.localeCompare(b.title));
   }
 
   public async findConfigById(configId: string): Promise<ExamConfig | null> {
     return this.store.examConfigs.get(configId) ?? null;
+  }
+
+  public async findConfigBySlug(slug: string): Promise<ExamConfig | null> {
+    for (const cfg of this.store.examConfigs.values()) {
+      if (cfg.slug === slug) {
+        return cfg;
+      }
+    }
+    return null;
+  }
+
+  public async createConfig(input: CreateExamConfigInput): Promise<ExamConfig> {
+    const existing = await this.findConfigBySlug(input.slug);
+    if (existing) {
+      throw new ConflictError(`ExamConfig slug '${input.slug}' already exists.`);
+    }
+    const subject = this.store.curriculumStore.subjects.get(input.subjectId);
+    if (!subject) {
+      throw new NotFoundError('Subject', input.subjectId);
+    }
+    const now = new Date().toISOString();
+    const cfg: ExamConfig = {
+      id: crypto.randomUUID(),
+      slug: input.slug,
+      title: input.title,
+      subjectId: input.subjectId,
+      subjectCode: subject.code,
+      mode: input.mode,
+      durationSeconds: input.durationSeconds,
+      questionCount: input.questionCount,
+      passMarkPercent: input.passMarkPercent,
+      topicFilterIds: [...input.topicFilterIds],
+      difficultyMix: null,
+      isDeterministicSeeded: input.isDeterministicSeeded,
+      isActive: input.isActive,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.examConfigs.set(cfg.id, cfg);
+    return cfg;
+  }
+
+  public async updateConfig(
+    configId: string,
+    input: UpdateExamConfigInput,
+  ): Promise<ExamConfig | null> {
+    const existing = this.store.examConfigs.get(configId);
+    if (!existing) {
+      return null;
+    }
+    const updated: ExamConfig = {
+      ...existing,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.mode !== undefined ? { mode: input.mode } : {}),
+      ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
+      ...(input.questionCount !== undefined ? { questionCount: input.questionCount } : {}),
+      ...(input.passMarkPercent !== undefined ? { passMarkPercent: input.passMarkPercent } : {}),
+      ...(input.topicFilterIds !== undefined ? { topicFilterIds: [...input.topicFilterIds] } : {}),
+      ...(input.isDeterministicSeeded !== undefined
+        ? { isDeterministicSeeded: input.isDeterministicSeeded }
+        : {}),
+      ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    this.store.examConfigs.set(configId, updated);
+    return updated;
   }
 
   public async createSessionWithItems(params: {
@@ -166,12 +250,28 @@ export class InMemoryCbtRepository implements CbtRepository {
     readonly selectionSeed: string;
     readonly durationSeconds: number;
     readonly clientMode: 'online' | 'offline';
+    readonly dailySessionLimit?: number;
+    readonly quotaExceededMessage?: string;
     readonly items: readonly {
       readonly questionId: string;
       readonly questionVersionId: string;
       readonly position: number;
     }[];
   }): Promise<ExamSession> {
+    // Synchronous check + write with zero await points guarantees atomicity under concurrent calls.
+    if (params.dailySessionLimit !== undefined) {
+      const todayPrefix = new Date().toISOString().slice(0, 10);
+      const todayCount = Array.from(this.store.examSessions.values()).filter(
+        (s) => s.studentId === params.studentId && s.createdAt.startsWith(todayPrefix),
+      ).length;
+      if (todayCount >= params.dailySessionLimit) {
+        throw new AuthorizationError(
+          params.quotaExceededMessage ??
+            `Daily CBT session limit (${params.dailySessionLimit}) reached.`,
+        );
+      }
+    }
+
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const expiresIso = new Date(nowMs + params.durationSeconds * 1000).toISOString();
@@ -355,6 +455,64 @@ export class InMemoryCbtRepository implements CbtRepository {
     };
     this.store.examSessions.set(finalized.id, finalized);
     return finalized;
+  }
+
+  public async countActiveOfflinePacks(userId: string): Promise<number> {
+    let count = 0;
+    for (const pack of this.store.offlinePacks.values()) {
+      if (pack.userId === userId && pack.revokedAt === null) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  public async hasActiveOfflinePack(userId: string, subjectId: string): Promise<boolean> {
+    const existing = this.store.offlinePacks.get(`${userId}::${subjectId}`);
+    return Boolean(existing && existing.revokedAt === null);
+  }
+
+  public async listActiveOfflinePacks(
+    userId: string,
+  ): Promise<readonly OfflinePackDownloadRecord[]> {
+    return Array.from(this.store.offlinePacks.values())
+      .filter((p) => p.userId === userId && p.revokedAt === null)
+      .sort((a, b) => b.downloadedAt.localeCompare(a.downloadedAt));
+  }
+
+  public async recordOfflinePackDownload(params: {
+    readonly userId: string;
+    readonly subjectId: string;
+    readonly packVersion: string;
+    readonly questionCount: number;
+  }): Promise<OfflinePackDownloadRecord> {
+    const key = `${params.userId}::${params.subjectId}`;
+    const existing = this.store.offlinePacks.get(key);
+    const now = new Date().toISOString();
+    const record: OfflinePackDownloadRecord = {
+      id: existing && existing.revokedAt === null ? existing.id : crypto.randomUUID(),
+      userId: params.userId,
+      subjectId: params.subjectId,
+      packVersion: params.packVersion,
+      questionCount: params.questionCount,
+      downloadedAt: now,
+      revokedAt: null,
+    };
+    this.store.offlinePacks.set(key, record);
+    return record;
+  }
+
+  public async revokeOfflinePackDownload(userId: string, subjectId: string): Promise<boolean> {
+    const key = `${userId}::${subjectId}`;
+    const existing = this.store.offlinePacks.get(key);
+    if (!existing || existing.revokedAt !== null) {
+      return false;
+    }
+    this.store.offlinePacks.set(key, {
+      ...existing,
+      revokedAt: new Date().toISOString(),
+    });
+    return true;
   }
 }
 
@@ -783,6 +941,44 @@ export class InMemoryOfflineSyncRepository implements OfflineSyncRepository {
       processedAt: new Date().toISOString(),
     };
     this.store.syncReceipts.set(`${params.userId}::${params.operationId}`, record);
+    return record;
+  }
+
+  public async findStudyNote(userId: string, noteKey: string): Promise<StudyNoteRecord | null> {
+    return this.store.studyNotes.get(`${userId}::${noteKey}`) ?? null;
+  }
+
+  public async listStudyNotes(userId: string, limit = 100): Promise<readonly StudyNoteRecord[]> {
+    return Array.from(this.store.studyNotes.values())
+      .filter((n) => n.userId === userId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, limit);
+  }
+
+  public async upsertStudyNote(params: {
+    readonly userId: string;
+    readonly noteKey: string;
+    readonly subjectId: string | null;
+    readonly topicId: string | null;
+    readonly title: string;
+    readonly content: string;
+  }): Promise<StudyNoteRecord> {
+    const key = `${params.userId}::${params.noteKey}`;
+    const existing = this.store.studyNotes.get(key);
+    const now = new Date().toISOString();
+    const record: StudyNoteRecord = {
+      id: existing?.id ?? crypto.randomUUID(),
+      userId: params.userId,
+      noteKey: params.noteKey,
+      subjectId: params.subjectId,
+      topicId: params.topicId,
+      title: params.title,
+      content: params.content,
+      lockVersion: (existing?.lockVersion ?? 0) + 1,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    this.store.studyNotes.set(key, record);
     return record;
   }
 }

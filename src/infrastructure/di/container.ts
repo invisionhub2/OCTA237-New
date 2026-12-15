@@ -1,3 +1,4 @@
+import { Redis } from 'ioredis';
 import type { ServerRuntimeContainer } from '../../application/ports/runtime.port.ts';
 import { closeDatabasePool, pingDatabase } from '../../db/index.ts';
 import { parseServerConfig, type ServerRawEnvSource } from '../config/server-env.ts';
@@ -18,10 +19,25 @@ export type AppContainer = ServerRuntimeContainer;
 export function createAppContainer(rawEnv: ServerRawEnvSource = process.env): AppContainer {
   const config = parseServerConfig(rawEnv);
   const repos = buildRepositories(config.storageBackend === 'postgres', rawEnv);
-  const providers = buildExternalProviders(config);
-  const services = buildApplicationServices(repos, providers);
+  const providers = buildExternalProviders(config, repos.deadLetters);
+  const services = buildApplicationServices(repos, providers, config);
 
-  registerWorkersAndSubscribersOnce(services);
+  const stopWorkers = registerWorkersAndSubscribersOnce(services);
+
+  let rateLimiterRedis: Redis | null = null;
+  const getRateLimiterRedis = (): Redis | null => {
+    if (!config.redisUrl) {
+      return null;
+    }
+    if (!rateLimiterRedis) {
+      rateLimiterRedis = new Redis(config.redisUrl, {
+        maxRetriesPerRequest: 2,
+        connectTimeout: 5000,
+        enableOfflineQueue: false,
+      });
+    }
+    return rateLimiterRedis;
+  };
 
   let closed = false;
 
@@ -33,12 +49,21 @@ export function createAppContainer(rawEnv: ServerRawEnvSource = process.env): Ap
     errorMonitor: providers.errorMonitor,
     metrics: providers.metrics,
     paymentProviders: providers.paymentProviders,
-    createRateLimiter: (params) =>
-      config.redisUrl
-        ? new RedisRateLimiter({ redisUrl: config.redisUrl, ...params })
-        : new SlidingWindowRateLimiter(params),
+    createRateLimiter: (params) => {
+      const redisClient = getRateLimiterRedis();
+      return redisClient
+        ? new RedisRateLimiter({
+            redisClient,
+            ...params,
+            failClosed: config.isStrictProduction,
+          })
+        : new SlidingWindowRateLimiter(params);
+    },
     storageBackend: repos.storageBackend,
     queueBackend: providers.queueBackend,
+    appBaseUrl: config.appBaseUrl,
+    cookieSecureOverride: config.cookieSecureOverride,
+    isStrictProduction: config.isStrictProduction,
 
     authService: services.authService,
     curriculumService: services.curriculumService,
@@ -82,7 +107,14 @@ export function createAppContainer(rawEnv: ServerRawEnvSource = process.env): Ap
         return;
       }
       closed = true;
-      await providers.jobQueue.close();
+      stopWorkers();
+      await providers.close();
+      if (rateLimiterRedis) {
+        await rateLimiterRedis.quit().catch(() => {
+          rateLimiterRedis?.disconnect();
+        });
+        rateLimiterRedis = null;
+      }
       if (repos.storageBackend === 'postgres') {
         await closeDatabasePool();
       }

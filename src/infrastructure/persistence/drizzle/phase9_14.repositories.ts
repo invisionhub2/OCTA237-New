@@ -1,12 +1,18 @@
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import type { AnalyticsRepository } from '../../../application/ports/analytics.port.ts';
 import type { BillingRepository } from '../../../application/ports/billing.port.ts';
-import type { CbtRepository } from '../../../application/ports/cbt.port.ts';
+import type {
+  CbtRepository,
+  CreateExamConfigInput,
+  OfflinePackDownloadRecord,
+  UpdateExamConfigInput,
+} from '../../../application/ports/cbt.port.ts';
 import type { MasteryRepository } from '../../../application/ports/mastery.port.ts';
 import type { PredictionRepository } from '../../../application/ports/prediction.port.ts';
 import type {
   OfflineSyncReceiptRecord,
   OfflineSyncRepository,
+  StudyNoteRecord,
 } from '../../../application/ports/sync.port.ts';
 import type { AppDatabase as DrizzleDb } from '../../../db/index.ts';
 import {
@@ -16,18 +22,21 @@ import {
   examSessionItems,
   examSessions,
   historicalTopicMetrics,
+  offlinePackDownloads,
   offlineSyncReceipts,
   paymentTransactions,
   paymentWebhookEvents,
   predictionRuns,
   questions,
   questionVersions,
+  studyNotes,
   studentTopicMastery,
   subjects,
   subscriptionPlans,
   subscriptions,
   syllabusTopics,
   topicPredictions,
+  users,
 } from '../../../db/schema.ts';
 import type {
   AnalyticsDataset,
@@ -54,7 +63,11 @@ import type {
   ServerGradingResult,
 } from '../../../domain/cbt/entities.ts';
 import type { ExamSessionStatus } from '../../../domain/cbt/state-machine.ts';
-import { ConflictError, NotFoundError } from '../../../domain/errors/app-error.ts';
+import {
+  AuthorizationError,
+  ConflictError,
+  NotFoundError,
+} from '../../../domain/errors/app-error.ts';
 import type { StudentTopicMastery } from '../../../domain/mastery/entities.ts';
 import type { MasteryStrategyKey } from '../../../domain/mastery/strategies.ts';
 import type {
@@ -66,6 +79,29 @@ import type {
 import type { OptionKey, QuestionDifficulty } from '../../../domain/questions/entities.ts';
 import type { SyncOperationOutcomeStatus } from '../../../domain/sync/conflict.ts';
 
+function mapExamConfigRow(row: {
+  cfg: typeof examConfigs.$inferSelect;
+  subjectCode: string;
+}): ExamConfig {
+  return {
+    id: row.cfg.id,
+    slug: row.cfg.slug,
+    title: row.cfg.title,
+    subjectId: row.cfg.subjectId,
+    subjectCode: row.subjectCode,
+    mode: row.cfg.mode as ExamMode,
+    durationSeconds: row.cfg.durationSeconds,
+    questionCount: row.cfg.questionCount,
+    passMarkPercent: row.cfg.passMarkPercent,
+    topicFilterIds: row.cfg.topicFilterIds,
+    difficultyMix: null,
+    isDeterministicSeeded: row.cfg.isDeterministicSeeded,
+    isActive: row.cfg.isActive,
+    createdAt: row.cfg.createdAt.toISOString(),
+    updatedAt: row.cfg.updatedAt.toISOString(),
+  };
+}
+
 export class DrizzleCbtRepository implements CbtRepository {
   private readonly db: DrizzleDb;
 
@@ -73,37 +109,30 @@ export class DrizzleCbtRepository implements CbtRepository {
     this.db = db;
   }
 
-  public async listConfigs(subjectId?: string): Promise<readonly ExamConfig[]> {
-    const rows = await this.db
+  public async listConfigs(
+    subjectId?: string,
+    includeInactive = false,
+  ): Promise<readonly ExamConfig[]> {
+    const conditions = [];
+    if (!includeInactive) {
+      conditions.push(eq(examConfigs.isActive, true));
+    }
+    if (subjectId) {
+      conditions.push(eq(examConfigs.subjectId, subjectId));
+    }
+
+    const baseQuery = this.db
       .select({
         cfg: examConfigs,
         subjectCode: subjects.code,
       })
       .from(examConfigs)
-      .innerJoin(subjects, eq(examConfigs.subjectId, subjects.id))
-      .where(
-        subjectId
-          ? and(eq(examConfigs.isActive, true), eq(examConfigs.subjectId, subjectId))
-          : eq(examConfigs.isActive, true),
-      );
+      .innerJoin(subjects, eq(examConfigs.subjectId, subjects.id));
 
-    return rows.map((r) => ({
-      id: r.cfg.id,
-      slug: r.cfg.slug,
-      title: r.cfg.title,
-      subjectId: r.cfg.subjectId,
-      subjectCode: r.subjectCode,
-      mode: r.cfg.mode as ExamMode,
-      durationSeconds: r.cfg.durationSeconds,
-      questionCount: r.cfg.questionCount,
-      passMarkPercent: r.cfg.passMarkPercent,
-      topicFilterIds: r.cfg.topicFilterIds,
-      difficultyMix: null,
-      isDeterministicSeeded: r.cfg.isDeterministicSeeded,
-      isActive: r.cfg.isActive,
-      createdAt: r.cfg.createdAt.toISOString(),
-      updatedAt: r.cfg.updatedAt.toISOString(),
-    }));
+    const rows =
+      conditions.length > 0 ? await baseQuery.where(and(...conditions)) : await baseQuery;
+
+    return rows.map(mapExamConfigRow);
   }
 
   public async findConfigById(configId: string): Promise<ExamConfig | null> {
@@ -113,26 +142,71 @@ export class DrizzleCbtRepository implements CbtRepository {
       .innerJoin(subjects, eq(examConfigs.subjectId, subjects.id))
       .where(eq(examConfigs.id, configId))
       .limit(1);
-    if (!row) {
+    return row ? mapExamConfigRow(row) : null;
+  }
+
+  public async findConfigBySlug(slug: string): Promise<ExamConfig | null> {
+    const [row] = await this.db
+      .select({ cfg: examConfigs, subjectCode: subjects.code })
+      .from(examConfigs)
+      .innerJoin(subjects, eq(examConfigs.subjectId, subjects.id))
+      .where(eq(examConfigs.slug, slug))
+      .limit(1);
+    return row ? mapExamConfigRow(row) : null;
+  }
+
+  public async createConfig(input: CreateExamConfigInput): Promise<ExamConfig> {
+    const [inserted] = await this.db
+      .insert(examConfigs)
+      .values({
+        slug: input.slug,
+        title: input.title,
+        subjectId: input.subjectId,
+        mode: input.mode,
+        durationSeconds: input.durationSeconds,
+        questionCount: input.questionCount,
+        passMarkPercent: input.passMarkPercent,
+        topicFilterIds: [...input.topicFilterIds],
+        isDeterministicSeeded: input.isDeterministicSeeded,
+        isActive: input.isActive,
+      })
+      .returning();
+
+    const loaded = inserted ? await this.findConfigById(inserted.id) : null;
+    if (!loaded) {
+      throw new ConflictError(`Failed to load newly created ExamConfig '${input.slug}'.`);
+    }
+    return loaded;
+  }
+
+  public async updateConfig(
+    configId: string,
+    input: UpdateExamConfigInput,
+  ): Promise<ExamConfig | null> {
+    const [updated] = await this.db
+      .update(examConfigs)
+      .set({
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.mode !== undefined ? { mode: input.mode } : {}),
+        ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
+        ...(input.questionCount !== undefined ? { questionCount: input.questionCount } : {}),
+        ...(input.passMarkPercent !== undefined ? { passMarkPercent: input.passMarkPercent } : {}),
+        ...(input.topicFilterIds !== undefined
+          ? { topicFilterIds: [...input.topicFilterIds] }
+          : {}),
+        ...(input.isDeterministicSeeded !== undefined
+          ? { isDeterministicSeeded: input.isDeterministicSeeded }
+          : {}),
+        ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(examConfigs.id, configId))
+      .returning();
+
+    if (!updated) {
       return null;
     }
-    return {
-      id: row.cfg.id,
-      slug: row.cfg.slug,
-      title: row.cfg.title,
-      subjectId: row.cfg.subjectId,
-      subjectCode: row.subjectCode,
-      mode: row.cfg.mode as ExamMode,
-      durationSeconds: row.cfg.durationSeconds,
-      questionCount: row.cfg.questionCount,
-      passMarkPercent: row.cfg.passMarkPercent,
-      topicFilterIds: row.cfg.topicFilterIds,
-      difficultyMix: null,
-      isDeterministicSeeded: row.cfg.isDeterministicSeeded,
-      isActive: row.cfg.isActive,
-      createdAt: row.cfg.createdAt.toISOString(),
-      updatedAt: row.cfg.updatedAt.toISOString(),
-    };
+    return this.findConfigById(updated.id);
   }
 
   public async createSessionWithItems(params: {
@@ -142,6 +216,8 @@ export class DrizzleCbtRepository implements CbtRepository {
     readonly selectionSeed: string;
     readonly durationSeconds: number;
     readonly clientMode: 'online' | 'offline';
+    readonly dailySessionLimit?: number;
+    readonly quotaExceededMessage?: string;
     readonly items: readonly {
       readonly questionId: string;
       readonly questionVersionId: string;
@@ -149,6 +225,34 @@ export class DrizzleCbtRepository implements CbtRepository {
     }[];
   }): Promise<ExamSession> {
     return this.db.transaction(async (tx) => {
+      if (params.dailySessionLimit !== undefined) {
+        // Lock the student's user row to serialize concurrent session-start quota checks atomically.
+        await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.id, params.studentId))
+          .for('update');
+
+        const startOfDay = new Date();
+        startOfDay.setUTCHours(0, 0, 0, 0);
+        const [cntRes] = await tx
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(examSessions)
+          .where(
+            and(
+              eq(examSessions.studentId, params.studentId),
+              gte(examSessions.createdAt, startOfDay),
+            ),
+          );
+        const todayCount = cntRes?.cnt ?? 0;
+        if (todayCount >= params.dailySessionLimit) {
+          throw new AuthorizationError(
+            params.quotaExceededMessage ??
+              `Daily CBT session limit (${params.dailySessionLimit}) reached.`,
+          );
+        }
+      }
+
       const now = new Date();
       const expiresAt = new Date(now.getTime() + params.durationSeconds * 1000);
       const [inserted] = await tx
@@ -380,6 +484,110 @@ export class DrizzleCbtRepository implements CbtRepository {
 
       return mapSessionRow(updated);
     });
+  }
+
+  public async countActiveOfflinePacks(userId: string): Promise<number> {
+    const [res] = await this.db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(offlinePackDownloads)
+      .where(
+        and(
+          eq(offlinePackDownloads.userId, userId),
+          sql`${offlinePackDownloads.revokedAt} IS NULL`,
+        ),
+      );
+    return res?.cnt ?? 0;
+  }
+
+  public async hasActiveOfflinePack(userId: string, subjectId: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: offlinePackDownloads.id })
+      .from(offlinePackDownloads)
+      .where(
+        and(
+          eq(offlinePackDownloads.userId, userId),
+          eq(offlinePackDownloads.subjectId, subjectId),
+          sql`${offlinePackDownloads.revokedAt} IS NULL`,
+        ),
+      )
+      .limit(1);
+    return row !== undefined;
+  }
+
+  public async listActiveOfflinePacks(
+    userId: string,
+  ): Promise<readonly OfflinePackDownloadRecord[]> {
+    const rows = await this.db
+      .select()
+      .from(offlinePackDownloads)
+      .where(
+        and(
+          eq(offlinePackDownloads.userId, userId),
+          sql`${offlinePackDownloads.revokedAt} IS NULL`,
+        ),
+      )
+      .orderBy(desc(offlinePackDownloads.downloadedAt));
+    return rows.map(mapOfflinePackRow);
+  }
+
+  public async recordOfflinePackDownload(params: {
+    readonly userId: string;
+    readonly subjectId: string;
+    readonly packVersion: string;
+    readonly questionCount: number;
+  }): Promise<OfflinePackDownloadRecord> {
+    return this.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(offlinePackDownloads)
+        .where(
+          and(
+            eq(offlinePackDownloads.userId, params.userId),
+            eq(offlinePackDownloads.subjectId, params.subjectId),
+            sql`${offlinePackDownloads.revokedAt} IS NULL`,
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        const [updated] = await tx
+          .update(offlinePackDownloads)
+          .set({
+            packVersion: params.packVersion,
+            questionCount: params.questionCount,
+            downloadedAt: new Date(),
+          })
+          .where(eq(offlinePackDownloads.id, existing.id))
+          .returning();
+        return mapOfflinePackRow(updated!);
+      }
+
+      const [inserted] = await tx
+        .insert(offlinePackDownloads)
+        .values({
+          userId: params.userId,
+          subjectId: params.subjectId,
+          packVersion: params.packVersion,
+          questionCount: params.questionCount,
+        })
+        .returning();
+      return mapOfflinePackRow(inserted!);
+    });
+  }
+
+  public async revokeOfflinePackDownload(userId: string, subjectId: string): Promise<boolean> {
+    const updated = await this.db
+      .update(offlinePackDownloads)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(offlinePackDownloads.userId, userId),
+          eq(offlinePackDownloads.subjectId, subjectId),
+          sql`${offlinePackDownloads.revokedAt} IS NULL`,
+        ),
+      )
+      .returning({ id: offlinePackDownloads.id });
+    return updated.length > 0;
   }
 }
 
@@ -1147,6 +1355,102 @@ export class DrizzleOfflineSyncRepository implements OfflineSyncRepository {
       processedAt: inserted!.processedAt.toISOString(),
     };
   }
+
+  public async findStudyNote(userId: string, noteKey: string): Promise<StudyNoteRecord | null> {
+    const [row] = await this.db
+      .select()
+      .from(studyNotes)
+      .where(and(eq(studyNotes.userId, userId), eq(studyNotes.noteKey, noteKey)))
+      .limit(1);
+    return row ? mapStudyNoteRow(row) : null;
+  }
+
+  public async listStudyNotes(userId: string, limit = 100): Promise<readonly StudyNoteRecord[]> {
+    const rows = await this.db
+      .select()
+      .from(studyNotes)
+      .where(eq(studyNotes.userId, userId))
+      .orderBy(desc(studyNotes.updatedAt))
+      .limit(limit);
+    return rows.map(mapStudyNoteRow);
+  }
+
+  public async upsertStudyNote(params: {
+    readonly userId: string;
+    readonly noteKey: string;
+    readonly subjectId: string | null;
+    readonly topicId: string | null;
+    readonly title: string;
+    readonly content: string;
+  }): Promise<StudyNoteRecord> {
+    const now = new Date();
+    const [existing] = await this.db
+      .select()
+      .from(studyNotes)
+      .where(and(eq(studyNotes.userId, params.userId), eq(studyNotes.noteKey, params.noteKey)))
+      .limit(1);
+
+    if (existing) {
+      const [updated] = await this.db
+        .update(studyNotes)
+        .set({
+          subjectId: params.subjectId,
+          topicId: params.topicId,
+          title: params.title,
+          content: params.content,
+          lockVersion: existing.lockVersion + 1,
+          updatedAt: now,
+        })
+        .where(eq(studyNotes.id, existing.id))
+        .returning();
+      return mapStudyNoteRow(updated!);
+    }
+
+    const [inserted] = await this.db
+      .insert(studyNotes)
+      .values({
+        userId: params.userId,
+        noteKey: params.noteKey,
+        subjectId: params.subjectId,
+        topicId: params.topicId,
+        title: params.title,
+        content: params.content,
+        lockVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    return mapStudyNoteRow(inserted!);
+  }
+}
+
+function mapOfflinePackRow(
+  row: typeof offlinePackDownloads.$inferSelect,
+): OfflinePackDownloadRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    subjectId: row.subjectId,
+    packVersion: row.packVersion,
+    questionCount: row.questionCount,
+    downloadedAt: row.downloadedAt.toISOString(),
+    revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
+  };
+}
+
+function mapStudyNoteRow(row: typeof studyNotes.$inferSelect): StudyNoteRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    noteKey: row.noteKey,
+    subjectId: row.subjectId,
+    topicId: row.topicId,
+    title: row.title,
+    content: row.content,
+    lockVersion: row.lockVersion,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
 }
 
 function mapSessionRow(row: typeof examSessions.$inferSelect): ExamSession {

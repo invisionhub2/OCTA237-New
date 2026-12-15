@@ -28,6 +28,50 @@ jobs:
       - run: npm ci
       - run: npm run check
 
+  postgres_integration_tests:
+    name: PostgreSQL Migrations, Seed & Integrity Suite
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_pg_password
+          POSTGRES_DB: jamb_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d jamb_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 3s
+          --health-retries 5
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:ci_pg_password@localhost:5432/jamb_ci
+      DATABASE_SSL: 'false'
+      REDIS_URL: redis://localhost:6379
+      REQUIRE_PG_TESTS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run db:migrate
+      - run: npm run db:seed
+      - run: npm run db:seed
+      - run: npm run test
+
   python_analytics_tests:
     name: Python Analytics Statistical Verification
     runs-on: ubuntu-latest
@@ -44,7 +88,7 @@ jobs:
 
   container_build:
     name: Reproducible Docker Build & Container Smoke Tests
-    needs: [quality_and_tests, python_analytics_tests]
+    needs: [quality_and_tests, postgres_integration_tests, python_analytics_tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,47 +116,80 @@ jobs:
           cache-from: type=gha,scope=python-analytics
           cache-to: type=gha,mode=max,scope=python-analytics
 
-      - name: Smoke Test Web Container Startup & Health
+      - name: Smoke Test Web Container Startup & Health (Strict Production TLS + Redis)
         run: |
           set -euo pipefail
           NET="ci-smoke-net-${{ github.run_id }}"
           PG_NAME="ci-smoke-pg-${{ github.run_id }}"
+          REDIS_NAME="ci-smoke-redis-${{ github.run_id }}"
           WEB_NAME="ci-smoke-web-${{ github.run_id }}"
+          SSL_DIR="$(mktemp -d)"
 
           cleanup() {
-            docker rm -f "$WEB_NAME" "$PG_NAME" >/dev/null 2>&1 || true
+            docker rm -f "$WEB_NAME" "$REDIS_NAME" "$PG_NAME" >/dev/null 2>&1 || true
             docker network rm "$NET" >/dev/null 2>&1 || true
+            rm -rf "$SSL_DIR" >/dev/null 2>&1 || true
           }
           dump_logs() {
             echo "=== Docker PS ==="
-            docker ps -a --filter "name=${WEB_NAME}" --filter "name=${PG_NAME}" || true
+            docker ps -a --filter "name=${WEB_NAME}" --filter "name=${REDIS_NAME}" --filter "name=${PG_NAME}" || true
             echo "=== Web Container Logs ==="
             docker logs "$WEB_NAME" 2>&1 || true
+            echo "=== Redis Container Logs ==="
+            docker logs "$REDIS_NAME" 2>&1 || true
             echo "=== Postgres Container Logs ==="
             docker logs "$PG_NAME" 2>&1 || true
           }
           trap 'rc=$?; if [ "$rc" -ne 0 ]; then dump_logs; fi; cleanup; exit "$rc"' EXIT
 
+          # Generate ephemeral self-signed CA + server certificate for PostgreSQL TLS verification
+          cat > "$SSL_DIR/ext.cnf" <<EOF
+          subjectAltName=DNS:${PG_NAME},DNS:localhost,IP:127.0.0.1
+          extendedKeyUsage=serverAuth
+          EOF
+          openssl req -x509 -nodes -newkey rsa:2048 -days 2 \
+            -keyout "$SSL_DIR/ca.key" -out "$SSL_DIR/ca.crt" \
+            -subj "/CN=octa237-ci-smoke-ca"
+          openssl req -nodes -newkey rsa:2048 \
+            -keyout "$SSL_DIR/server.key" -out "$SSL_DIR/server.csr" \
+            -subj "/CN=${PG_NAME}"
+          openssl x509 -req -in "$SSL_DIR/server.csr" -CA "$SSL_DIR/ca.crt" -CAkey "$SSL_DIR/ca.key" \
+            -CAcreateserial -out "$SSL_DIR/server.crt" -days 2 -extfile "$SSL_DIR/ext.cnf"
+          chmod 644 "$SSL_DIR/ca.crt" "$SSL_DIR/server.crt"
+          docker run --rm -v "$SSL_DIR:/ssl" postgres:16-alpine sh -c 'chown 70:70 /ssl/server.key && chmod 600 /ssl/server.key'
+
           docker network create "$NET"
           docker run -d --name "$PG_NAME" --network "$NET" \
+            -v "$SSL_DIR:/etc/pg-ssl:ro" \
             -e POSTGRES_USER=postgres \
             -e POSTGRES_PASSWORD=ci_smoke_password \
             -e POSTGRES_DB=jamb_smoke \
-            postgres:16-alpine
+            postgres:16-alpine \
+            -c ssl=on \
+            -c ssl_cert_file=/etc/pg-ssl/server.crt \
+            -c ssl_key_file=/etc/pg-ssl/server.key
+
+          docker run -d --name "$REDIS_NAME" --network "$NET" \
+            redis:7-alpine
 
           for i in $(seq 1 30); do
-            if docker exec "$PG_NAME" pg_isready -U postgres -d jamb_smoke >/dev/null 2>&1; then
+            if docker exec "$PG_NAME" pg_isready -U postgres -d jamb_smoke >/dev/null 2>&1 &&
+               docker exec "$REDIS_NAME" redis-cli ping >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
           docker exec "$PG_NAME" pg_isready -U postgres -d jamb_smoke
+          docker exec "$REDIS_NAME" redis-cli ping
 
+          CA_PEM="$(cat "$SSL_DIR/ca.crt")"
           docker run -d --name "$WEB_NAME" --network "$NET" -p 13000:3000 \
             -e NODE_ENV=production \
             -e PORT=3000 \
             -e DATABASE_URL="postgresql://postgres:ci_smoke_password@${PG_NAME}:5432/jamb_smoke" \
-            -e DATABASE_SSL=false \
+            -e DATABASE_SSL=true \
+            -e DATABASE_SSL_CA="$CA_PEM" \
+            -e REDIS_URL="redis://${REDIS_NAME}:6379" \
             "jamb-intel-web:ci-${{ github.sha }}"
 
           healthy=0
@@ -138,9 +215,11 @@ jobs:
           health_json="$(curl -fsS http://127.0.0.1:13000/api/v1/health)"
           echo "Web /api/v1/health -> ${health_json}"
           echo "$health_json" | grep -q '"status":"ok"'
+          echo "$health_json" | grep -q '"queueBackend":"bullmq"'
 
           ready_json="$(curl -fsS http://127.0.0.1:13000/api/v1/ready)"
           echo "Web /api/v1/ready -> ${ready_json}"
+          echo "$ready_json" | grep -q '"status":"ready"'
           echo "$ready_json" | grep -q '"database":"up"'
 
           curl -fsS -o /dev/null http://127.0.0.1:13000/

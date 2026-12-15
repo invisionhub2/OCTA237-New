@@ -187,4 +187,59 @@ describe('Phase 16 — HTTP API Contract & Security Boundary Suite', () => {
     });
     assert.equal(forgedWebhook.status, 403);
   });
+
+  it('issues HttpOnly cookies on sign-in, blocks cross-origin CSRF mutations, and allows student checkout with BILLING_CHECKOUT', async () => {
+    const loginRes = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'contract-student@jamb.edu.ng',
+        password: 'StudentPassword123!',
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    const setCookieHeader = loginRes.headers.get('set-cookie') ?? '';
+    assert.ok(setCookieHeader.includes('octa_session='));
+    assert.ok(setCookieHeader.toLowerCase().includes('httponly'));
+
+    const cookiePair = setCookieHeader.split(';')[0]!;
+
+    // Cookie restores session on /auth/me without Bearer header
+    const meRes = await fetch(`${baseUrl}/auth/me`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(meRes.status, 200);
+
+    // Cross-site Origin on cookie-authenticated mutation is rejected with 403
+    const csrfBlocked = await fetch(`${baseUrl}/billing/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookiePair,
+        Origin: 'https://evil.example.net',
+      },
+      body: JSON.stringify({
+        planCode: 'utme_pro',
+        provider: 'paystack',
+        idempotencyKey: 'csrf-blocked-01',
+      }),
+    });
+    assert.equal(csrfBlocked.status, 403);
+
+    // Same-origin student checkout succeeds with student cookie + X-Requested-With
+    const checkoutOk = await fetch(`${baseUrl}/billing/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookiePair,
+        'X-Requested-With': 'octa237',
+      },
+      body: JSON.stringify({
+        planCode: 'utme_pro',
+        provider: 'paystack',
+        idempotencyKey: 'student-checkout-01',
+      }),
+    });
+    assert.equal(checkoutOk.status, 201);
+  });
 });

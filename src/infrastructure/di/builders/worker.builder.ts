@@ -1,16 +1,25 @@
 import type { ServiceBundle } from './service.builder.ts';
 
-const registeredBundles = new WeakSet<ServiceBundle>();
+const registeredBundles = new WeakMap<ServiceBundle, () => void>();
 
-export function registerWorkersAndSubscribersOnce(services: ServiceBundle): void {
-  if (registeredBundles.has(services)) {
-    return;
+export function registerWorkersAndSubscribersOnce(services: ServiceBundle): () => void {
+  const existingStopper = registeredBundles.get(services);
+  if (existingStopper) {
+    return existingStopper;
   }
-  registeredBundles.add(services);
 
   services.extractionService.registerWorker();
   services.mediaService.registerWorker();
+  services.analyticsService.registerWorker();
+  services.analyticsService.registerEventListeners();
   services.masteryService.registerEventListeners();
   services.notificationService.registerWorker();
   services.notificationService.registerEventListeners();
+  const stopOutboxPoller = services.notificationService.startOutboxPoller(5_000);
+
+  const stopAll = () => {
+    stopOutboxPoller();
+  };
+  registeredBundles.set(services, stopAll);
+  return stopAll;
 }

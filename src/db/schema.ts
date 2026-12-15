@@ -95,6 +95,7 @@ export const users = pgTable(
     isActive: boolean('is_active').notNull().default(true),
     failedLoginAttempts: integer('failed_login_attempts').notNull().default(0),
     lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
     lockVersion: integer('lock_version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -153,6 +154,28 @@ export const auditLogs = pgTable(
       table.createdAt,
     ),
     index('idx_audit_logs_actor_created').on(table.actorId, table.createdAt),
+  ],
+);
+
+export const verificationTokens = pgTable(
+  'verification_tokens',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    purpose: varchar('purpose', { length: 32 }).notNull(),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_verification_tokens_user_purpose').on(table.userId, table.purpose),
+    check(
+      'chk_verification_tokens_purpose',
+      sql`${table.purpose} IN ('email_verify', 'password_reset')`,
+    ),
   ],
 );
 
@@ -496,6 +519,10 @@ export const extractionJobs = pgTable(
     idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull().unique(),
     contentHash: varchar('content_hash', { length: 64 }).notNull(),
     sourceFilename: varchar('source_filename', { length: 255 }).notNull(),
+    contentType: varchar('content_type', { length: 64 }).notNull().default('text/plain'),
+    sourceByteSize: integer('source_byte_size').notNull().default(0),
+    pageCount: integer('page_count').notNull().default(1),
+    sourceStorageKey: varchar('source_storage_key', { length: 255 }),
     examYear: integer('exam_year').notNull(),
     status: extractionJobStatusEnum('status').notNull().default('queued'),
     totalSegments: integer('total_segments').notNull().default(0),
@@ -514,6 +541,12 @@ export const extractionJobs = pgTable(
     index('idx_extraction_jobs_status_created').on(table.status, table.createdAt, table.id),
     index('idx_extraction_jobs_subject_hash').on(table.subjectId, table.contentHash),
     check('chk_ext_jobs_exam_year', sql`${table.examYear} >= 1978 AND ${table.examYear} <= 2100`),
+    check(
+      'chk_ext_jobs_content_type',
+      sql`${table.contentType} IN ('text/plain', 'text/markdown', 'application/pdf', 'image/png', 'image/jpeg')`,
+    ),
+    check('chk_ext_jobs_source_byte_size', sql`${table.sourceByteSize} >= 0`),
+    check('chk_ext_jobs_page_count', sql`${table.pageCount} >= 1`),
     check(
       'chk_ext_jobs_segments_bounds',
       sql`${table.totalSegments} >= 0 AND ${table.processedSegments} >= 0 AND ${table.processedSegments} <= ${table.totalSegments}`,
@@ -1090,6 +1123,52 @@ export const offlineSyncReceipts = pgTable(
   ],
 );
 
+export const offlinePackDownloads = pgTable(
+  'offline_pack_downloads',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    subjectId: uuid('subject_id')
+      .notNull()
+      .references(() => subjects.id, { onDelete: 'cascade' }),
+    packVersion: varchar('pack_version', { length: 64 }).notNull(),
+    questionCount: integer('question_count').notNull().default(0),
+    downloadedAt: timestamp('downloaded_at', { withTimezone: true }).notNull().defaultNow(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('uq_offline_pack_active_user_subject')
+      .on(table.userId, table.subjectId)
+      .where(sql`${table.revokedAt} IS NULL`),
+    index('idx_offline_pack_user_active').on(table.userId, table.revokedAt),
+    check('chk_offline_pack_q_count_non_negative', sql`${table.questionCount} >= 0`),
+  ],
+);
+
+export const studyNotes = pgTable(
+  'study_notes',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    noteKey: varchar('note_key', { length: 128 }).notNull(),
+    subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'set null' }),
+    topicId: uuid('topic_id').references(() => syllabusTopics.id, { onDelete: 'set null' }),
+    title: varchar('title', { length: 200 }).notNull().default(''),
+    content: text('content').notNull().default(''),
+    lockVersion: integer('lock_version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_study_notes_user_key').on(table.userId, table.noteKey),
+    check('chk_study_notes_lock_version_positive', sql`${table.lockVersion} >= 1`),
+  ],
+);
+
 // ============================================================================
 // Phase 15 — Transactional Outbox & Notifications
 // ============================================================================
@@ -1105,13 +1184,37 @@ export const domainOutboxEvents = pgTable(
     status: varchar('status', { length: 24 }).notNull().default('PENDING'),
     attempts: integer('attempts').notNull().default(0),
     lastError: text('last_error'),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
   },
   (table) => [
     index('idx_outbox_status_created').on(table.status, table.createdAt),
+    index('idx_outbox_status_next_attempt').on(table.status, table.nextAttemptAt),
     check('chk_outbox_status', sql`${table.status} IN ('PENDING', 'DISPATCHED', 'FAILED')`),
     check('chk_outbox_attempts_non_negative', sql`${table.attempts} >= 0`),
+  ],
+);
+
+export const jobDeadLetters = pgTable(
+  'job_dead_letters',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    queueName: varchar('queue_name', { length: 64 }).notNull(),
+    idempotencyKey: varchar('idempotency_key', { length: 180 }).notNull(),
+    payload: jsonb('payload').$type<unknown>().notNull(),
+    errorMessage: text('error_message').notNull(),
+    attemptsMade: integer('attempts_made').notNull().default(1),
+    retriedAt: timestamp('retried_at', { withTimezone: true }),
+    failedAt: timestamp('failed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_job_dlq_queue_failed').on(table.queueName, table.retriedAt, table.failedAt),
+    check(
+      'chk_job_dlq_queue_name',
+      sql`${table.queueName} IN ('extraction-jobs', 'media-processing', 'notifications-dispatch', 'analytics-recompute')`,
+    ),
+    check('chk_job_dlq_attempts_positive', sql`${table.attemptsMade} >= 1`),
   ],
 );
 

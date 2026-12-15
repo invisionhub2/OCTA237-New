@@ -25,11 +25,13 @@ import { InMemoryEventBus } from '../../src/infrastructure/events/in-memory-even
 import { ConsoleLogger } from '../../src/infrastructure/logging/console-logger.ts';
 import {
   InMemoryAuditLogRepository,
+  InMemoryAuthUnitOfWork,
   InMemoryCurriculumStore,
   InMemorySessionRepository,
   InMemorySubjectRepository,
   InMemorySyllabusRepository,
   InMemoryUserRepository,
+  InMemoryVerificationTokenRepository,
 } from '../../src/infrastructure/persistence/memory/in-memory.repositories.ts';
 import {
   InMemoryMediaRepository,
@@ -67,6 +69,13 @@ function buildTestPlatform() {
   const users = new InMemoryUserRepository();
   const sessions = new InMemorySessionRepository();
   const auditLogs = new InMemoryAuditLogRepository();
+  const verificationTokens = new InMemoryVerificationTokenRepository();
+  const authUnitOfWork = new InMemoryAuthUnitOfWork({
+    users,
+    sessions,
+    auditLogs,
+    verificationTokens,
+  });
   const curriculumStore = new InMemoryCurriculumStore(true);
   const subjects = new InMemorySubjectRepository(curriculumStore);
   const syllabuses = new InMemorySyllabusRepository(curriculumStore);
@@ -86,7 +95,15 @@ function buildTestPlatform() {
   const paymentProviders = new PaymentProviderFactory(logger);
   const pipeline = new PythonAnalyticsHttpAdapter(logger);
 
-  const authService = new AuthService({ users, sessions, auditLogs, crypto: cryptoPort, eventBus });
+  const authService = new AuthService({
+    users,
+    sessions,
+    auditLogs,
+    verificationTokens,
+    unitOfWork: authUnitOfWork,
+    crypto: cryptoPort,
+    eventBus,
+  });
   const curriculumService = new CurriculumService({
     subjects,
     syllabuses,
@@ -205,9 +222,18 @@ describe('Phases 9-14 End-to-End Application Workflows', () => {
     assert.ok(analytics.dataset.sourceChecksum.length > 0);
     assert.ok(analytics.topicMetrics.length > 0);
 
-    // Phase 13 + 14: Free-tier student cannot export a 2nd offline pack (maxOfflinePacks = 1) before upgrade
+    // Phase 13 + 14: Server-tracked offline pack quota (maxOfflinePacks = 1 on Free tier)
+    const englishSubject = subjectPage.items.find((s) => s.code !== 'MTH')!;
+    assert.ok(englishSubject);
+    const firstFreePack = await app.cbtService.exportOfflinePack(
+      student,
+      englishSubject.id,
+      'c-2a',
+    );
+    assert.equal(firstFreePack.subjectId, englishSubject.id);
+
     await assert.rejects(
-      () => app.cbtService.exportOfflinePack(student, mathSubject.id, 1, 'c-2'),
+      () => app.cbtService.exportOfflinePack(student, mathSubject.id, 'c-2b'),
       (err: unknown) => err instanceof AuthorizationError,
     );
 
@@ -292,13 +318,16 @@ describe('Phases 9-14 End-to-End Application Workflows', () => {
     assert.equal(proEntitlements.maxOfflinePacks, 6);
     assert.equal(proEntitlements.dailyCbtSessionLimit, 100);
 
-    const exportedPack = await app.cbtService.exportOfflinePack(student, mathSubject.id, 1, 'c-5c');
+    const exportedPack = await app.cbtService.exportOfflinePack(student, mathSubject.id, 'c-5c');
     assert.ok(exportedPack.questions.length > 0);
 
     // Phase 11: Student can now access calibrated predictions + backtest report
     const preds = await app.predictionService.getLatestPredictions(student, mathSubject.id, 'c-6');
     assert.ok(preds.predictions.length > 0);
-    assert.ok(preds.run.backtestMetrics.brierScore >= 0);
+    assert.equal(preds.run.backtestMetrics.evaluationStatus, 'EVALUATED');
+    assert.ok(
+      preds.run.backtestMetrics.brierScore !== null && preds.run.backtestMetrics.brierScore >= 0,
+    );
 
     // Phase 9: CBT Session lifecycle, idempotent autosave, grading & Phase 12 Mastery auto-update
     const configs = await app.cbtService.listExamConfigs(student, mathSubject.id);
@@ -398,6 +427,31 @@ describe('Phases 9-14 End-to-End Application Workflows', () => {
     assert.equal(syncBatch1.outcomes[0]?.status, 'ACCEPTED');
     assert.equal(syncBatch1.outcomes[1]?.status, 'DUPLICATE');
     assert.equal(syncBatch1.outcomes[2]?.status, 'CONFLICT');
+
+    // Persisted study note sync & optimistic concurrency conflict check
+    const noteBatch = await app.offlineSyncService.processOutboxBatch(
+      student,
+      [
+        {
+          operationId: 'sync-note-1',
+          operationType: 'STUDY_NOTE_UPSERT',
+          entityId: 'note:mth-indices',
+          baseVersion: 0,
+          clientTimestamp: new Date().toISOString(),
+          payload: {
+            subjectId: mathSubject.id,
+            title: 'Indices & Logarithms Rules',
+            content: 'a^m * a^n = a^(m+n)',
+          },
+        },
+      ],
+      'c-10b',
+    );
+    assert.equal(noteBatch.outcomes[0]?.status, 'ACCEPTED');
+    assert.equal(noteBatch.outcomes[0]?.serverVersion, 1);
+    const notes = await app.offlineSyncService.listStudyNotes(student, 'c-10c');
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0]?.title, 'Indices & Logarithms Rules');
 
     // Finalize & grade transactionally -> EventBus triggers MasteryService incremental update
     const graded = await app.cbtService.finalizeSession(

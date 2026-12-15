@@ -1,4 +1,9 @@
 import crypto from 'node:crypto';
+import type {
+  DeadLetterJobRecord,
+  JobDeadLetterRepository,
+  QueueName,
+} from '../../../application/ports/job-queue.port.ts';
 import type { NotificationRepository } from '../../../application/ports/notifications.port.ts';
 import { NotFoundError } from '../../../domain/errors/app-error.ts';
 import type {
@@ -8,6 +13,8 @@ import type {
   NotificationStatus,
   NotificationTemplateKey,
 } from '../../../domain/notifications/entities.ts';
+
+const MAX_OUTBOX_ATTEMPTS = 5;
 
 export class InMemoryNotificationRepository implements NotificationRepository {
   private readonly outbox = new Map<string, DomainOutboxRecord>();
@@ -29,6 +36,7 @@ export class InMemoryNotificationRepository implements NotificationRepository {
       }
     }
 
+    const nowIso = new Date().toISOString();
     const record: DomainOutboxRecord = {
       id: crypto.randomUUID(),
       eventType: params.eventType,
@@ -38,7 +46,8 @@ export class InMemoryNotificationRepository implements NotificationRepository {
       status: 'PENDING',
       attempts: 0,
       lastError: null,
-      createdAt: new Date().toISOString(),
+      nextAttemptAt: nowIso,
+      createdAt: nowIso,
       dispatchedAt: null,
     };
     this.outbox.set(record.id, record);
@@ -46,17 +55,35 @@ export class InMemoryNotificationRepository implements NotificationRepository {
     return { record, isDuplicate: false };
   }
 
-  public async listPendingOutboxEvents(limit: number): Promise<readonly DomainOutboxRecord[]> {
+  public async listPendingOutboxEvents(
+    limit: number,
+    options?: { readonly includeFutureBackoff?: boolean },
+  ): Promise<readonly DomainOutboxRecord[]> {
+    const nowMs = Date.now();
     return Array.from(this.outbox.values())
-      .filter((e) => e.status === 'PENDING')
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .filter((e) => {
+        if (e.status === 'PENDING') {
+          return true;
+        }
+        if (e.status === 'FAILED' && e.attempts < MAX_OUTBOX_ATTEMPTS) {
+          if (options?.includeFutureBackoff) {
+            return true;
+          }
+          return Date.parse(e.nextAttemptAt) <= nowMs;
+        }
+        return false;
+      })
+      .sort((a, b) => a.nextAttemptAt.localeCompare(b.nextAttemptAt))
       .slice(0, limit);
   }
 
   public async countPendingOutboxEvents(): Promise<number> {
     let count = 0;
     for (const item of this.outbox.values()) {
-      if (item.status === 'PENDING') {
+      if (
+        item.status === 'PENDING' ||
+        (item.status === 'FAILED' && item.attempts < MAX_OUTBOX_ATTEMPTS)
+      ) {
         count += 1;
       }
     }
@@ -76,7 +103,11 @@ export class InMemoryNotificationRepository implements NotificationRepository {
     });
   }
 
-  public async markOutboxFailed(outboxId: string, errorMessage: string): Promise<void> {
+  public async markOutboxFailed(
+    outboxId: string,
+    errorMessage: string,
+    nextAttemptAtIso?: string,
+  ): Promise<void> {
     const existing = this.outbox.get(outboxId);
     if (!existing) {
       return;
@@ -86,6 +117,7 @@ export class InMemoryNotificationRepository implements NotificationRepository {
       status: 'FAILED',
       attempts: existing.attempts + 1,
       lastError: errorMessage.slice(0, 500),
+      nextAttemptAt: nextAttemptAtIso ?? new Date(Date.now() + 5_000).toISOString(),
     });
   }
 
@@ -186,5 +218,59 @@ export class InMemoryNotificationRepository implements NotificationRepository {
     };
     this.notifications.set(updated.id, updated);
     return updated;
+  }
+}
+
+export class InMemoryJobDeadLetterRepository implements JobDeadLetterRepository {
+  private readonly records = new Map<string, DeadLetterJobRecord & { retriedAt: string | null }>();
+
+  public async recordDeadLetter(params: {
+    readonly queueName: QueueName;
+    readonly idempotencyKey: string;
+    readonly payload: unknown;
+    readonly errorMessage: string;
+    readonly attemptsMade: number;
+  }): Promise<DeadLetterJobRecord> {
+    const entry: DeadLetterJobRecord & { retriedAt: string | null } = {
+      id: crypto.randomUUID(),
+      queueName: params.queueName,
+      idempotencyKey: params.idempotencyKey,
+      payload: params.payload,
+      errorMessage: params.errorMessage.slice(0, 1000),
+      attemptsMade: Math.max(1, params.attemptsMade),
+      failedAt: new Date().toISOString(),
+      retriedAt: null,
+    };
+    this.records.set(entry.id, entry);
+    return entry;
+  }
+
+  public async listDeadLetters(queueName?: QueueName): Promise<readonly DeadLetterJobRecord[]> {
+    const pending = Array.from(this.records.values())
+      .filter((item) => item.retriedAt === null && (!queueName || item.queueName === queueName))
+      .sort((a, b) => b.failedAt.localeCompare(a.failedAt));
+    return pending.map(({ retriedAt: _r, ...rest }) => rest);
+  }
+
+  public async countPendingDeadLetters(): Promise<number> {
+    let count = 0;
+    for (const item of this.records.values()) {
+      if (item.retriedAt === null) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  public async consumeDeadLetterForRetry(
+    deadLetterId: string,
+  ): Promise<DeadLetterJobRecord | null> {
+    const existing = this.records.get(deadLetterId);
+    if (!existing || existing.retriedAt !== null) {
+      return null;
+    }
+    existing.retriedAt = new Date().toISOString();
+    const { retriedAt: _r, ...rest } = existing;
+    return rest;
   }
 }
