@@ -19,7 +19,7 @@ export type AppContainer = ServerRuntimeContainer;
 export function createAppContainer(rawEnv: ServerRawEnvSource = process.env): AppContainer {
   const config = parseServerConfig(rawEnv);
   const repos = buildRepositories(config.storageBackend === 'postgres', rawEnv);
-  const providers = buildExternalProviders(config, repos.deadLetters);
+  const providers = buildExternalProviders(config, repos.deadLetters, rawEnv);
   const services = buildApplicationServices(repos, providers, config);
 
   const stopWorkers = registerWorkersAndSubscribersOnce(services);

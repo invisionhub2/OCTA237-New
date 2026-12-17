@@ -7,7 +7,9 @@ import type { SubjectRepository, SyllabusRepository } from '../ports/curriculum.
 import type { EventBus } from '../ports/event-bus.port.ts';
 import type { JobQueuePort } from '../ports/job-queue.port.ts';
 import type { Logger } from '../ports/logger.port.ts';
+import type { NotificationRepository } from '../ports/notifications.port.ts';
 import type { SecurityCryptoPort } from '../ports/security.port.ts';
+import type { DomainOutboxRecord } from '../../domain/notifications/entities.ts';
 
 const ANALYTICS_CACHE_NAMESPACE = 'historical_analytics';
 const ANALYTICS_CALCULATION_VERSION = 'calc-v2.0';
@@ -29,6 +31,7 @@ export class AnalyticsService {
   private readonly crypto: SecurityCryptoPort;
   private readonly jobQueue?: JobQueuePort;
   private readonly logger?: Logger;
+  private readonly notificationRepo?: NotificationRepository;
 
   constructor(deps: {
     readonly analyticsRepo: AnalyticsRepository;
@@ -40,6 +43,7 @@ export class AnalyticsService {
     readonly crypto: SecurityCryptoPort;
     readonly jobQueue?: JobQueuePort;
     readonly logger?: Logger;
+    readonly notificationRepo?: NotificationRepository;
   }) {
     this.analyticsRepo = deps.analyticsRepo;
     this.pipeline = deps.pipeline;
@@ -50,6 +54,7 @@ export class AnalyticsService {
     this.crypto = deps.crypto;
     this.jobQueue = deps.jobQueue;
     this.logger = deps.logger;
+    this.notificationRepo = deps.notificationRepo;
   }
 
   public registerWorker(): void {
@@ -69,6 +74,31 @@ export class AnalyticsService {
     );
   }
 
+  public async handleOutboxRecompute(record: DomainOutboxRecord): Promise<void> {
+    if (!this.jobQueue) {
+      return;
+    }
+    const subjectId = String(record.payload.subjectId ?? '');
+    const actorId = String(record.payload.actorId ?? 'system');
+    if (!subjectId) {
+      return;
+    }
+    await this.jobQueue.enqueue<AnalyticsRecomputeJobPayload>(
+      QUEUE_ANALYTICS_RECOMPUTE,
+      {
+        subjectId,
+        actorId,
+        correlationId: record.correlationId ?? undefined,
+      },
+      {
+        idempotencyKey: record.idempotencyKey,
+        attempts: 3,
+        baseBackoffMs: 500,
+        maxBackoffMs: 10000,
+      },
+    );
+  }
+
   public registerEventListeners(): void {
     if (!this.jobQueue) {
       return;
@@ -81,6 +111,23 @@ export class AnalyticsService {
       if (!payload.subjectId || !this.jobQueue) {
         return;
       }
+      const idempotencyKey = `analytics-recompute:${payload.subjectId}:${event.eventId}`;
+      const outboxEntry = this.notificationRepo
+        ? await this.notificationRepo.createOutboxEvent({
+            eventType: 'analytics.recompute_requested',
+            correlationId: event.correlationId ?? null,
+            idempotencyKey,
+            payload: {
+              subjectId: payload.subjectId,
+              actorId: payload.actorId ?? 'system',
+            },
+          })
+        : null;
+
+      if (outboxEntry?.isDuplicate && outboxEntry.record.status === 'DISPATCHED') {
+        return;
+      }
+
       try {
         await this.jobQueue.enqueue<AnalyticsRecomputeJobPayload>(
           QUEUE_ANALYTICS_RECOMPUTE,
@@ -90,16 +137,28 @@ export class AnalyticsService {
             correlationId: event.correlationId,
           },
           {
-            idempotencyKey: `analytics-recompute:${payload.subjectId}:${event.eventId}`,
+            idempotencyKey,
             attempts: 3,
             baseBackoffMs: 500,
             maxBackoffMs: 10000,
           },
         );
+        if (outboxEntry && this.notificationRepo) {
+          await this.notificationRepo.markOutboxDispatched(outboxEntry.record.id);
+        }
       } catch (err) {
-        this.logger?.warn('Failed to enqueue analytics recompute after question publish', {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (outboxEntry && this.notificationRepo) {
+          await this.notificationRepo.markOutboxFailed(
+            outboxEntry.record.id,
+            msg,
+            new Date(Date.now() + 2_000).toISOString(),
+          );
+        }
+        this.logger?.error('Failed to enqueue analytics recompute after question publish', {
           subjectId: payload.subjectId,
-          error: err instanceof Error ? err.message : String(err),
+          outboxId: outboxEntry?.record.id ?? null,
+          error: msg,
         });
       }
     });

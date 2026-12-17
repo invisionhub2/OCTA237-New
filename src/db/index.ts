@@ -79,7 +79,7 @@ export function buildPgPoolConfig(source: ServerRawEnvSource = process.env): Poo
     ? (() => {
         const ca = resolveSslCaCertificate(dbConfig);
         return {
-          rejectUnauthorized: false,
+          rejectUnauthorized: true,
           ...(ca ? { ca } : {}),
         };
       })()
@@ -98,6 +98,92 @@ export function buildPgPoolConfig(source: ServerRawEnvSource = process.env): Poo
   };
 }
 
+export interface PgErrorDiagnostics {
+  readonly code?: string;
+  readonly errno?: string | number;
+  readonly syscall?: string;
+  readonly address?: string;
+  readonly port?: number;
+  readonly constraint?: string;
+  readonly table?: string;
+  readonly schema?: string;
+  readonly column?: string;
+  readonly detail?: string;
+  readonly message: string;
+}
+
+/**
+ * Redacts embedded credentials in PostgreSQL URLs, query parameters, and key=value strings
+ * so diagnostic logs never expose secrets.
+ */
+export function redactDatabaseCredentials(raw: string): string {
+  return raw
+    .replace(/postgres(?:ql)?:\/\/([^:@\s]+):([^@\s]+)@/gi, 'postgresql://***:***@')
+    .replace(/(password|passwd|secret|token)\s*=\s*([^\s;,&]+)/gi, '$1=***');
+}
+
+/**
+ * Safely extracts PostgreSQL, node:tls, and socket error diagnostics (unwrapping `.cause`)
+ * with embedded secrets redacted.
+ */
+export function extractPgErrorDiagnostics(error: unknown): PgErrorDiagnostics {
+  const candidates: Record<string, unknown>[] = [];
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  while (typeof current === 'object' && current !== null && !seen.has(current)) {
+    seen.add(current);
+    candidates.push(current as Record<string, unknown>);
+    current = (current as { cause?: unknown }).cause;
+  }
+
+  const deepestFirst = [...candidates].reverse();
+  const pickString = (key: string): string | undefined => {
+    for (const c of deepestFirst) {
+      const val = c[key];
+      if (typeof val === 'string' && val.trim().length > 0) {
+        return redactDatabaseCredentials(val.trim());
+      }
+    }
+    return undefined;
+  };
+
+  const pickNumber = (key: string): number | undefined => {
+    for (const c of deepestFirst) {
+      const val = c[key];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        return val;
+      }
+    }
+    return undefined;
+  };
+
+  const rawMessages = candidates
+    .map((c) => (typeof c.message === 'string' ? c.message.trim() : ''))
+    .filter((m) => m.length > 0);
+  const message =
+    rawMessages.length > 0
+      ? redactDatabaseCredentials(rawMessages.join(' | '))
+      : redactDatabaseCredentials(String(error ?? 'Unknown database error'));
+
+  const errnoRaw = deepestFirst
+    .map((c) => c.errno)
+    .find((v) => typeof v === 'string' || typeof v === 'number');
+
+  return {
+    ...(pickString('code') ? { code: pickString('code') } : {}),
+    ...(errnoRaw !== undefined ? { errno: errnoRaw } : {}),
+    ...(pickString('syscall') ? { syscall: pickString('syscall') } : {}),
+    ...(pickString('address') ? { address: pickString('address') } : {}),
+    ...(pickNumber('port') !== undefined ? { port: pickNumber('port') } : {}),
+    ...(pickString('constraint') ? { constraint: pickString('constraint') } : {}),
+    ...(pickString('table') ? { table: pickString('table') } : {}),
+    ...(pickString('schema') ? { schema: pickString('schema') } : {}),
+    ...(pickString('column') ? { column: pickString('column') } : {}),
+    ...(pickString('detail') ? { detail: pickString('detail') } : {}),
+    message: message.slice(0, 500),
+  };
+}
+
 /**
  * Creates a standalone pg.Pool from an explicit env source (useful for isolated tests
  * and CLI scripts that must avoid polluting global process-wide singleton state).
@@ -105,12 +191,14 @@ export function buildPgPoolConfig(source: ServerRawEnvSource = process.env): Poo
 export function createPgPool(source: ServerRawEnvSource = process.env): Pool {
   const pool = new Pool(buildPgPoolConfig(source));
   pool.on('error', (error: Error) => {
+    const { message: causeMessage, ...restDiag } = extractPgErrorDiagnostics(error);
     console.error(
       JSON.stringify({
         timestamp: new Date().toISOString(),
         level: 'error',
         message: 'Unexpected idle PostgreSQL pool error',
-        error: error.message,
+        causeMessage,
+        ...restDiag,
       }),
     );
   });
@@ -137,8 +225,22 @@ export async function pingDatabase(source: ServerRawEnvSource = process.env): Pr
     return false;
   }
   const pool = getDatabasePool(source);
-  await pool.query('SELECT 1');
-  return true;
+  try {
+    await pool.query('SELECT 1');
+    return true;
+  } catch (error) {
+    const { message: causeMessage, ...restDiag } = extractPgErrorDiagnostics(error);
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        message: 'PostgreSQL health ping failed',
+        causeMessage,
+        ...restDiag,
+      }),
+    );
+    throw error;
+  }
 }
 
 export async function closeDatabasePool(): Promise<void> {

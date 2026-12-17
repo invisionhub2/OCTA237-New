@@ -46,6 +46,7 @@ interface BrowserPage {
   emulateMedia(options: {
     readonly reducedMotion?: 'reduce' | 'no-preference' | null;
   }): Promise<void>;
+  on(event: 'pageerror', listener: (err: Error) => void): void;
   waitForTimeout(ms: number): Promise<void>;
 }
 
@@ -202,6 +203,25 @@ async function run(): Promise<void> {
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
+    const uncaughtErrors: string[] = [];
+    page.on('pageerror', (err) => {
+      uncaughtErrors.push(err.message);
+    });
+
+    // 0. Verify unauthenticated access to protected routes is strictly gated and public auth routes work
+    await page.goto(`${baseUrl}/cbt`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: 'Sign in to launch CBT practice' }).waitFor();
+    await assertNoAxeContrastOrWcagViolations(page, 'Unauthenticated CBT Gate (desktop)');
+
+    await page.goto(`${baseUrl}/access`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: 'Super Admin access required' }).waitFor();
+
+    await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: 'Sign in to OCTA237' }).waitFor();
+    await assertNoAxeContrastOrWcagViolations(page, 'Public /login route (desktop)');
+
+    await page.goto(`${baseUrl}/forgot-password`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: 'Password recovery' }).waitFor();
 
     // 1. Load Subjects, verify Skip Link + AuthModal focus trap/restoration + validation contrast
     await page.goto(`${baseUrl}/subjects`, { waitUntil: 'networkidle' });
@@ -385,14 +405,26 @@ async function run(): Promise<void> {
     await page.getByRole('button', { name: 'Leave to lobby' }).click();
     await page.getByRole('button', { name: 'Start simulation' }).first().waitFor();
 
-    // 6. 404 Not Found
+    // 6. Logout re-gates protected student route immediately
+    await page.getByRole('link', { name: /Practice & CBT/i }).click();
+    await page.getByRole('button', { name: 'Start simulation' }).first().waitFor();
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('heading', { name: 'Sign in to launch CBT practice' }).waitFor();
+
+    // 7. 404 Not Found
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`${baseUrl}/unknown-route-404`, { waitUntil: 'networkidle' });
     await page.getByText(/Page not found/).waitFor();
     await assertNoAxeContrastOrWcagViolations(page, '404 Not Found');
 
+    assert.equal(
+      uncaughtErrors.length,
+      0,
+      `Uncaught browser errors detected: ${uncaughtErrors.join('; ')}`,
+    );
+
     console.log(
-      `✅ Real Chromium verification passed (${scannedLabels.length} rendered views/states audited with axe-core + color-contrast enabled, CBT Back/Forward E2E, focus trap, scroll lock, reduced-motion, and 390px/1280px overflow checks).`,
+      `✅ Real Chromium verification passed (${scannedLabels.length} rendered views/states audited with axe-core + color-contrast enabled, auth/isolation E2E, CBT Back/Forward E2E, focus trap, scroll lock, reduced-motion, and 390px/1280px overflow checks).`,
     );
   } finally {
     await browser.close();

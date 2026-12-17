@@ -8,16 +8,15 @@ import type { NotificationRepository } from '../../../application/ports/notifica
 import type { AppDatabase } from '../../../db/index.ts';
 import { domainOutboxEvents, jobDeadLetters, notifications } from '../../../db/schema.ts';
 import { NotFoundError } from '../../../domain/errors/app-error.ts';
-import type {
-  DomainOutboxRecord,
-  NotificationChannel,
-  NotificationRecord,
-  NotificationStatus,
-  NotificationTemplateKey,
-  OutboxEventStatus,
+import {
+  MAX_OUTBOX_ATTEMPTS,
+  type DomainOutboxRecord,
+  type NotificationChannel,
+  type NotificationRecord,
+  type NotificationStatus,
+  type NotificationTemplateKey,
+  type OutboxEventStatus,
 } from '../../../domain/notifications/entities.ts';
-
-const MAX_OUTBOX_ATTEMPTS = 5;
 
 function mapOutboxRow(row: typeof domainOutboxEvents.$inferSelect): DomainOutboxRecord {
   return {
@@ -170,14 +169,28 @@ export class DrizzleNotificationRepository implements NotificationRepository {
     outboxId: string,
     errorMessage: string,
     nextAttemptAtIso?: string,
-  ): Promise<void> {
-    await this.db
+  ): Promise<DomainOutboxRecord | null> {
+    const [updated] = await this.db
       .update(domainOutboxEvents)
       .set({
         status: 'FAILED',
         lastError: errorMessage.slice(0, 500),
         attempts: sql`${domainOutboxEvents.attempts} + 1`,
         nextAttemptAt: nextAttemptAtIso ? new Date(nextAttemptAtIso) : new Date(Date.now() + 5_000),
+      })
+      .where(eq(domainOutboxEvents.id, outboxId))
+      .returning();
+    return updated ? mapOutboxRow(updated) : null;
+  }
+
+  public async resetOutboxForRetry(outboxId: string): Promise<void> {
+    await this.db
+      .update(domainOutboxEvents)
+      .set({
+        status: 'PENDING',
+        attempts: 0,
+        lastError: null,
+        nextAttemptAt: new Date(),
       })
       .where(eq(domainOutboxEvents.id, outboxId));
   }

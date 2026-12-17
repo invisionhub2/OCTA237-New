@@ -78,11 +78,14 @@ export class ApiClientError extends ClientGatewayError {
     statusCode: number,
     code: string,
     details?: Readonly<Record<string, unknown>>,
+    correlationId?: string,
   ) {
-    super(message, statusCode, code, details);
+    super(message, statusCode, code, details, correlationId);
     this.name = 'ApiClientError';
   }
 }
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * In-memory bearer token holder. Intentionally NEVER persisted to localStorage
@@ -110,6 +113,7 @@ async function request<T>(
     readonly method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     readonly body?: unknown;
     readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -123,27 +127,68 @@ async function request<T>(
     headers.Authorization = `Bearer ${memoryBearerToken}`;
   }
 
-  const response = await fetch(resolveApiUrl(path), {
-    method: options.method ?? 'GET',
-    headers,
-    credentials: 'include',
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    signal: options.signal,
-  });
+  const timeoutController = new AbortController();
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+  const externalSignal = options.signal;
+  const abortHandler = () => timeoutController.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      timeoutController.abort();
+    } else {
+      externalSignal.addEventListener('abort', abortHandler, { once: true });
+    }
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(resolveApiUrl(path), {
+      method: options.method ?? 'GET',
+      headers,
+      credentials: 'include',
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: timeoutController.signal,
+    });
+  } catch (error) {
+    const isTimeout =
+      error instanceof Error && error.name === 'AbortError' && !externalSignal?.aborted;
+    throw new ApiClientError(
+      isTimeout
+        ? 'The request timed out while waiting for the server.'
+        : 'Unable to reach the server. Check your network connection and try again.',
+      0,
+      isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+    );
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', abortHandler);
+    }
+  }
 
   if (response.status === 204) {
     return undefined as T;
   }
 
+  const headerCorrelationId = response.headers.get('X-Correlation-Id') ?? undefined;
   let parsed: unknown;
   try {
     parsed = await response.json();
   } catch {
-    throw new ApiClientError('Unexpected response from server.', response.status, 'PARSE_ERROR');
+    throw new ApiClientError(
+      'Unexpected response format from server.',
+      response.status,
+      'PARSE_ERROR',
+      undefined,
+      headerCorrelationId,
+    );
   }
 
   if (!response.ok) {
-    const errObj = (parsed as { error?: Record<string, unknown> })?.error;
+    const errObj =
+      typeof parsed === 'object' && parsed !== null
+        ? (parsed as { error?: Record<string, unknown> }).error
+        : undefined;
     const message =
       typeof errObj?.message === 'string' ? errObj.message : 'Request could not be completed.';
     const code = typeof errObj?.code === 'string' ? errObj.code : 'REQUEST_FAILED';
@@ -151,7 +196,19 @@ async function request<T>(
       typeof errObj?.details === 'object' && errObj.details !== null
         ? (errObj.details as Record<string, unknown>)
         : undefined;
-    throw new ApiClientError(message, response.status, code, details);
+    const correlationId =
+      typeof errObj?.correlationId === 'string' ? errObj.correlationId : headerCorrelationId;
+    throw new ApiClientError(message, response.status, code, details, correlationId);
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || !('data' in parsed)) {
+    throw new ApiClientError(
+      'Server returned an incomplete response envelope.',
+      response.status,
+      'INVALID_ENVELOPE',
+      undefined,
+      headerCorrelationId,
+    );
   }
 
   return (parsed as { data: T }).data;

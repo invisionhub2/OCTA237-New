@@ -13,6 +13,9 @@ export function registerWorkersAndSubscribersOnce(services: ServiceBundle): () =
   services.analyticsService.registerWorker();
   services.analyticsService.registerEventListeners();
   services.masteryService.registerEventListeners();
+  services.notificationService.registerOutboxHandler('analytics.recompute_requested', (record) =>
+    services.analyticsService.handleOutboxRecompute(record),
+  );
   services.notificationService.registerWorker();
   services.notificationService.registerEventListeners();
   const stopOutboxPoller = services.notificationService.startOutboxPoller(5_000);

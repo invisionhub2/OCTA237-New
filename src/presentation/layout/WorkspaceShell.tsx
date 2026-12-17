@@ -27,7 +27,7 @@ import {
   useState,
   type ComponentType,
 } from 'react';
-import { Permission, ROLE_LABELS } from '../../domain/auth/rbac.ts';
+import { Permission, ROLE_LABELS, Role } from '../../domain/auth/rbac.ts';
 import { OfflineIndicator } from '../components/OfflineIndicator.tsx';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
 import {
@@ -36,16 +36,20 @@ import {
   ConfirmDialog,
   Drawer,
   EmptyState,
+  InlineAlert,
   SkeletonRows,
 } from '../design-system/primitives.tsx';
 import { useAuth } from '../features/auth/AuthContext.tsx';
 import { AuthModal } from '../features/auth/AuthModal.tsx';
+import { PublicAuthView } from '../features/auth/PublicAuthView.tsx';
 import {
   WORKSPACE_ROUTES,
+  buildAuthUrl,
   buildWorkspaceUrl,
   getRouteDefinition,
   parseWorkspaceLocation,
   type NavSection,
+  type PublicAuthViewKind,
   type WorkspaceLocationState,
   type WorkspaceRoute,
 } from '../routing/workspace-routes.ts';
@@ -106,7 +110,16 @@ interface PendingNavigation {
 }
 
 export function WorkspaceShell() {
-  const { user, can, needsAdminBootstrap, openAuthModal, logout } = useAuth();
+  const {
+    user,
+    can,
+    needsAdminBootstrap,
+    isRestoringSession,
+    sessionError,
+    clearSessionError,
+    openAuthModal,
+    logout,
+  } = useAuth();
   const [locationState, setLocationState] = useState<WorkspaceLocationState>(readBrowserLocation);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isCreateSubjectOpen, setIsCreateSubjectOpen] = useState(false);
@@ -129,17 +142,21 @@ export function WorkspaceShell() {
               subjectId: nextLocation.subjectId,
               versionId: nextLocation.versionId,
             })
-          : (() => {
-              const params = new URLSearchParams();
-              if (nextLocation.subjectId) {
-                params.set('subjectId', nextLocation.subjectId);
-              }
-              if (nextLocation.versionId) {
-                params.set('versionId', nextLocation.versionId);
-              }
-              const query = params.toString();
-              return query ? `${nextLocation.requestedPath}?${query}` : nextLocation.requestedPath;
-            })();
+          : nextLocation.kind === 'auth'
+            ? buildAuthUrl(nextLocation.authView, nextLocation.token)
+            : (() => {
+                const params = new URLSearchParams();
+                if (nextLocation.subjectId) {
+                  params.set('subjectId', nextLocation.subjectId);
+                }
+                if (nextLocation.versionId) {
+                  params.set('versionId', nextLocation.versionId);
+                }
+                const query = params.toString();
+                return query
+                  ? `${nextLocation.requestedPath}?${query}`
+                  : nextLocation.requestedPath;
+              })();
 
       if (typeof window !== 'undefined') {
         const currentFull = `${window.location.pathname}${window.location.search}`;
@@ -230,6 +247,18 @@ export function WorkspaceShell() {
       document.title = 'Page Not Found — JAMB Examination Intelligence Platform';
       return;
     }
+    if (locationState.kind === 'auth') {
+      const authTitle =
+        locationState.authView === 'register'
+          ? 'Create Account'
+          : locationState.authView === 'forgot-password'
+            ? 'Password Recovery'
+            : locationState.authView === 'verify-email'
+              ? 'Verify Email'
+              : 'Sign In';
+      document.title = `${authTitle} — JAMB Examination Intelligence Platform`;
+      return;
+    }
     const def = getRouteDefinition(locationState.route);
     document.title = `${def.label} — JAMB Examination Intelligence Platform`;
   }, [locationState]);
@@ -268,6 +297,32 @@ export function WorkspaceShell() {
     [selectedSubjectId, selectedVersionId, shouldGuardCbtExit, commitLocation],
   );
 
+  const navigateToAuth = useCallback(
+    (authView: PublicAuthViewKind, token?: string | null) => {
+      const targetLocation: WorkspaceLocationState = {
+        kind: 'auth',
+        authView,
+        token: token ?? null,
+        subjectId: selectedSubjectId,
+        versionId: selectedVersionId,
+      };
+      if (shouldGuardCbtExit(targetLocation)) {
+        setPendingNav({ target: targetLocation, replaceHistoryOnConfirm: false });
+        setMobileMenuOpen(false);
+        return;
+      }
+      commitLocation(targetLocation);
+    },
+    [selectedSubjectId, selectedVersionId, shouldGuardCbtExit, commitLocation],
+  );
+
+  const handleLogout = useCallback(async () => {
+    setHasActiveCbtSession(false);
+    setPendingNav(null);
+    setIsCreateSubjectOpen(false);
+    await logout();
+  }, [logout]);
+
   const handleOpenSyllabus = useCallback(
     (subjectId: string, versionId?: string | null) => {
       navigateTo('syllabus', { subjectId, versionId: versionId ?? null });
@@ -292,8 +347,10 @@ export function WorkspaceShell() {
   );
 
   const activeNavDef = currentRoute ? getRouteDefinition(currentRoute) : null;
+  const requiresAuthCheck =
+    locationState.kind === 'matched' && activeNavDef?.requiredPermission !== undefined;
   const isRouteLocked =
-    activeNavDef?.requiredPermission !== undefined && !can(activeNavDef.requiredPermission);
+    requiresAuthCheck && !isRestoringSession && !can(activeNavDef.requiredPermission!);
 
   const renderNavSection = (sectionTitle: NavSection) => {
     const items = WORKSPACE_ROUTES.filter((item) => item.section === sectionTitle);
@@ -360,8 +417,31 @@ export function WorkspaceShell() {
           <p className="truncate text-xs text-muted">
             {ROLE_LABELS[user.role]} · {user.email}
           </p>
+          <p className="mt-0.5 truncate text-xs text-ink-secondary">
+            {user.role === Role.STUDENT ? 'Student Workspace' : 'Administrator Workspace'}
+            {user.emailVerified === false ? (
+              <>
+                {' · '}
+                <a
+                  href="/verify-email"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigateToAuth('verify-email');
+                  }}
+                  className="font-medium text-accent hover:underline"
+                >
+                  Verify email
+                </a>
+              </>
+            ) : null}
+          </p>
         </div>
-        <Button variant="secondary" size="sm" className="w-full" onClick={() => void logout()}>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="w-full"
+          onClick={() => void handleLogout()}
+        >
           <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
           Sign out
         </Button>
@@ -442,13 +522,27 @@ export function WorkspaceShell() {
             </button>
             <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm truncate">
               <span className="text-muted whitespace-nowrap">
-                {activeNavDef ? activeNavDef.section : 'Navigation'}
+                {locationState.kind === 'auth'
+                  ? 'Account'
+                  : activeNavDef
+                    ? activeNavDef.section
+                    : 'Navigation'}
               </span>
               <span className="text-rule-strong" aria-hidden="true">
                 /
               </span>
               <span className="font-medium text-ink truncate whitespace-nowrap">
-                {activeNavDef ? activeNavDef.label : 'Not Found'}
+                {locationState.kind === 'auth'
+                  ? locationState.authView === 'register'
+                    ? 'Create Account'
+                    : locationState.authView === 'forgot-password'
+                      ? 'Password Recovery'
+                      : locationState.authView === 'verify-email'
+                        ? 'Verify Email'
+                        : 'Sign In'
+                  : activeNavDef
+                    ? activeNavDef.label
+                    : 'Not Found'}
               </span>
             </nav>
           </div>
@@ -461,7 +555,7 @@ export function WorkspaceShell() {
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add subject
               </Button>
-            ) : !user ? (
+            ) : !user && locationState.kind !== 'auth' ? (
               <Button size="sm" onClick={openAuthModal}>
                 {needsAdminBootstrap ? 'Set up admin' : 'Sign in'}
               </Button>
@@ -475,6 +569,20 @@ export function WorkspaceShell() {
           tabIndex={-1}
           className="mx-auto w-full max-w-[1200px] flex-1 px-4 py-8 focus:outline-none sm:px-8"
         >
+          {sessionError ? (
+            <div className="mb-6">
+              <InlineAlert
+                tone="warning"
+                message={sessionError}
+                action={
+                  <Button variant="secondary" size="sm" onClick={clearSessionError}>
+                    Dismiss
+                  </Button>
+                }
+              />
+            </div>
+          ) : null}
+
           {locationState.kind === 'not-found' ? (
             <EmptyState
               title={`Page not found (${locationState.requestedPath})`}
@@ -488,6 +596,15 @@ export function WorkspaceShell() {
                 </div>
               }
             />
+          ) : locationState.kind === 'auth' ? (
+            <PublicAuthView
+              view={locationState.authView}
+              initialToken={locationState.token}
+              onNavigateAuth={navigateToAuth}
+              onSuccessRedirect={() => navigateTo('subjects', { replace: true })}
+            />
+          ) : requiresAuthCheck && isRestoringSession ? (
+            <SkeletonRows rows={6} columns={4} label="Verifying session..." />
           ) : isRouteLocked && activeNavDef ? (
             <AccessDeniedState
               title={activeNavDef.deniedTitle ?? 'Access restricted'}

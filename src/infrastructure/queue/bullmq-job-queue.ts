@@ -11,6 +11,7 @@ import type {
   QueuedJobContext,
 } from '../../application/ports/job-queue.port.ts';
 import type { Logger } from '../../application/ports/logger.port.ts';
+import { ConfigurationError } from '../../domain/errors/app-error.ts';
 import { computeBackoffDelayMs } from '../../domain/extraction/state-machine.ts';
 
 /**
@@ -25,11 +26,24 @@ export class BullMqJobQueueAdapter implements JobQueuePort {
   private readonly workers: Worker[] = [];
   private readonly deadLetterRepo: JobDeadLetterRepository | null;
   private readonly fallbackDeadLetters = new Map<string, DeadLetterJobRecord>();
+  private readonly requirePersistentDlq: boolean;
   private readonly logger: Logger;
 
-  constructor(redisUrl: string, logger: Logger, deadLetterRepo?: JobDeadLetterRepository) {
+  constructor(
+    redisUrl: string,
+    logger: Logger,
+    deadLetterRepo?: JobDeadLetterRepository,
+    options?: { readonly requirePersistentDlq?: boolean },
+  ) {
     this.logger = logger;
     this.deadLetterRepo = deadLetterRepo ?? null;
+    this.requirePersistentDlq = options?.requirePersistentDlq ?? false;
+    if (this.requirePersistentDlq && !this.deadLetterRepo) {
+      throw new ConfigurationError(
+        'Persistent JobDeadLetterRepository is required in strict production mode for BullMQ dead-letter handling.',
+        { key: 'DATABASE_URL' },
+      );
+    }
     this.connection = new Redis(redisUrl, {
       maxRetriesPerRequest: null,
       enableReadyCheck: false,

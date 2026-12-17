@@ -325,45 +325,113 @@ export class AuthService {
 
     const valid = await this.crypto.verifyPassword(input.password, user.passwordHash);
     if (!valid) {
-      const attempt = await this.users.recordFailedLoginAttempt(
-        user.id,
-        MAX_FAILED_LOGIN_ATTEMPTS,
-        LOCKOUT_DURATION_MS,
-      );
-      await this.auditLogs.append({
-        actorId: user.id,
-        actorEmail: user.email,
-        actorRole: user.role,
-        action: attempt.justLocked ? 'auth.account_locked' : 'auth.login_failed',
-        resourceType: 'user',
-        resourceId: user.id,
-        correlationId: meta.correlationId,
-        metadata: {
-          reason: 'invalid_password',
-          failedLoginAttempts: attempt.failedLoginAttempts,
-          lockedUntil: attempt.lockedUntil,
-          ipAddress: meta.ipAddress,
-        },
-      });
+      const attempt = await (this.unitOfWork
+        ? this.unitOfWork.runInTransaction(async (tx) => {
+            const recorded = await tx.users.recordFailedLoginAttempt(
+              user.id,
+              MAX_FAILED_LOGIN_ATTEMPTS,
+              LOCKOUT_DURATION_MS,
+            );
+            await tx.auditLogs.append({
+              actorId: user.id,
+              actorEmail: user.email,
+              actorRole: user.role,
+              action: recorded.justLocked ? 'auth.account_locked' : 'auth.login_failed',
+              resourceType: 'user',
+              resourceId: user.id,
+              correlationId: meta.correlationId,
+              metadata: {
+                reason: 'invalid_password',
+                failedLoginAttempts: recorded.failedLoginAttempts,
+                lockedUntil: recorded.lockedUntil,
+                ipAddress: meta.ipAddress,
+              },
+            });
+            return recorded;
+          })
+        : (async () => {
+            const recorded = await this.users.recordFailedLoginAttempt(
+              user.id,
+              MAX_FAILED_LOGIN_ATTEMPTS,
+              LOCKOUT_DURATION_MS,
+            );
+            await this.auditLogs.append({
+              actorId: user.id,
+              actorEmail: user.email,
+              actorRole: user.role,
+              action: recorded.justLocked ? 'auth.account_locked' : 'auth.login_failed',
+              resourceType: 'user',
+              resourceId: user.id,
+              correlationId: meta.correlationId,
+              metadata: {
+                reason: 'invalid_password',
+                failedLoginAttempts: recorded.failedLoginAttempts,
+                lockedUntil: recorded.lockedUntil,
+                ipAddress: meta.ipAddress,
+              },
+            });
+            return recorded;
+          })());
+      void attempt;
       throw new AuthenticationError('Invalid email or password.', meta.correlationId);
     }
 
-    if (user.failedLoginAttempts > 0 || user.lockedUntil !== null) {
-      await this.users.resetFailedLogins(user.id);
-    }
+    const token = this.crypto.generateSessionToken();
+    const tokenHash = this.crypto.hashSessionToken(token);
+    const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
 
-    await this.auditLogs.append({
-      actorId: user.id,
-      actorEmail: user.email,
-      actorRole: user.role,
-      action: 'auth.login_succeeded',
-      resourceType: 'user',
-      resourceId: user.id,
-      correlationId: meta.correlationId,
-      metadata: { ipAddress: meta.ipAddress },
-    });
+    await (this.unitOfWork
+      ? this.unitOfWork.runInTransaction(async (tx) => {
+          if (user.failedLoginAttempts > 0 || user.lockedUntil !== null) {
+            await tx.users.resetFailedLogins(user.id);
+          }
+          await tx.sessions.create({
+            userId: user.id,
+            tokenHash,
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+            expiresAt,
+          });
+          await tx.auditLogs.append({
+            actorId: user.id,
+            actorEmail: user.email,
+            actorRole: user.role,
+            action: 'auth.login_succeeded',
+            resourceType: 'user',
+            resourceId: user.id,
+            correlationId: meta.correlationId,
+            metadata: { ipAddress: meta.ipAddress },
+          });
+        })
+      : (async () => {
+          if (user.failedLoginAttempts > 0 || user.lockedUntil !== null) {
+            await this.users.resetFailedLogins(user.id);
+          }
+          await this.sessions.create({
+            userId: user.id,
+            tokenHash,
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+            expiresAt,
+          });
+          await this.auditLogs.append({
+            actorId: user.id,
+            actorEmail: user.email,
+            actorRole: user.role,
+            action: 'auth.login_succeeded',
+            resourceType: 'user',
+            resourceId: user.id,
+            correlationId: meta.correlationId,
+            metadata: { ipAddress: meta.ipAddress },
+          });
+        })());
 
-    return await this.issueSession(user, meta);
+    return {
+      token,
+      expiresAt,
+      user: toPublicUser(user),
+      permissions: getPermissionsForRole(user.role),
+    };
   }
 
   public async authenticateBearerToken(rawToken: string): Promise<AuthenticatedActor | null> {
@@ -854,26 +922,5 @@ export class AuthService {
         correlationId,
       );
     }
-  }
-
-  private async issueSession(user: UserRecord, meta: RequestMeta): Promise<SessionAuthResult> {
-    const token = this.crypto.generateSessionToken();
-    const tokenHash = this.crypto.hashSessionToken(token);
-    const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
-
-    await this.sessions.create({
-      userId: user.id,
-      tokenHash,
-      ipAddress: meta.ipAddress,
-      userAgent: meta.userAgent,
-      expiresAt,
-    });
-
-    return {
-      token,
-      expiresAt,
-      user: toPublicUser(user),
-      permissions: getPermissionsForRole(user.role),
-    };
   }
 }

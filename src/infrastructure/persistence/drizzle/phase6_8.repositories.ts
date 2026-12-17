@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type {
   CreateExtractionJobInput,
   CreateExtractionSegmentInput,
@@ -1051,6 +1051,20 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
         throw error;
       }
       throw new InternalError('Failed to update segment review.', error);
+    }
+  }
+
+  public async listReferencedStorageKeys(): Promise<readonly string[]> {
+    try {
+      const rows = await this.db
+        .selectDistinct({ sourceStorageKey: extractionJobs.sourceStorageKey })
+        .from(extractionJobs)
+        .where(isNotNull(extractionJobs.sourceStorageKey));
+      return rows
+        .map((r) => r.sourceStorageKey)
+        .filter((k): k is string => typeof k === 'string' && k.length > 0);
+    } catch (error) {
+      throw new InternalError('Failed to list extraction storage keys.', error);
     }
   }
 }

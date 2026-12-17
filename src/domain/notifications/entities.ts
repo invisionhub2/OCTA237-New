@@ -4,6 +4,8 @@ export type NotificationStatus = 'PENDING' | 'SENT' | 'FAILED' | 'DEAD_LETTERED'
 
 export type OutboxEventStatus = 'PENDING' | 'DISPATCHED' | 'FAILED';
 
+export const MAX_OUTBOX_ATTEMPTS = 5;
+
 export type NotificationTemplateKey =
   | 'exam_graded_summary'
   | 'subscription_activated_receipt'

@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { ClientGatewayError } from '../../application/ports/browser-workspace.port.ts';
 import { AuthModal } from '../features/auth/AuthModal.tsx';
 import PersonalisationView from '../features/mastery/PersonalisationView.tsx';
+import PredictionEngineView from '../features/predictions/PredictionEngineView.tsx';
 import SubjectsView from '../features/subjects/SubjectsView.tsx';
 import SyllabusExplorerView from '../features/syllabus/SyllabusExplorerView.tsx';
 import {
@@ -163,6 +164,86 @@ describe('Student Experience — Subjects, Syllabus & Mastery Views', () => {
     await waitFor(() => {
       assert.ok(screen.getByText('No subjects available'));
       assert.equal(screen.queryByText('Loading topic mastery...'), null);
+    });
+  });
+
+  it('labels insufficient-evidence prediction runs as Heuristic Score (Uncalibrated) instead of Calibrated Probability', async () => {
+    const user = userEvent.setup();
+    const deps = createTestDependencies({
+      customPredictions: {
+        getSubjectPredictions: async () => ({
+          latest: {
+            run: {
+              id: 'run-1',
+              subjectId: 'subj-mth',
+              subjectCode: 'MTH',
+              datasetId: 'ds-1',
+              datasetVersion: 'ds-mth-v1',
+              targetExamYear: 2026,
+              strategyKey: 'calibrated_logistic_ensemble',
+              modelVersion: 'calibrated-ensemble-v2.2',
+              randomSeed: 42,
+              backtestMetrics: {
+                evaluationStatus: 'INSUFFICIENT_EVIDENCE',
+                diagnosticReason:
+                  'Rolling-origin backtesting requires at least 4 distinct observed exam years (found 2).',
+                foldsEvaluated: 0,
+                evaluationYears: [],
+                brierScore: null,
+                logLoss: null,
+                meanAbsoluteError: null,
+                top3HitRate: null,
+                baselineBrierScore: null,
+                calibrationCurve: [],
+              },
+              createdBy: 'admin-1',
+              createdAt: '2026-01-01T00:00:00.000Z',
+            },
+            predictions: [
+              {
+                id: 'pred-1',
+                runId: 'run-1',
+                topicId: 'top-1',
+                topicCode: 'MTH-1',
+                topicTitle: 'Number and Numeration',
+                rawScore: 0.72,
+                calibratedProbability: 0.68,
+                expectedQuestionSharePercent: 40,
+                rankPosition: 1,
+                evidence: {
+                  observedYears: 2,
+                  recencyWeightedSharePercent: 38,
+                  syllabusWeightPercent: 25,
+                  trendDirection: 'stable',
+                  topDrivers: ['Syllabus weighting 25%'],
+                },
+              },
+            ],
+          },
+          history: [],
+        }),
+      },
+    });
+
+    renderWithProviders(
+      <>
+        <PredictionEngineView initialSubjectId="subj-mth" />
+        <AuthModal />
+      </>,
+      deps,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    const authDialog = screen.getByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/^Email address/), 'adaeze@student.ng');
+    await user.type(within(authDialog).getByLabelText(/^Password/), 'SecurePass123!');
+    await user.click(within(authDialog).getByRole('button', { name: /^Sign in$/ }));
+
+    await waitFor(() => {
+      assert.ok(screen.getByText(/Backtest Evidence Insufficient/i));
+      assert.ok(screen.getByRole('columnheader', { name: 'Heuristic Score (Uncalibrated)' }));
+      assert.equal(screen.queryByRole('columnheader', { name: 'Calibrated Probability' }), null);
+      assert.ok(screen.getByText(/2 obs yr\(s\)/i));
     });
   });
 });

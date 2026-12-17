@@ -18,11 +18,16 @@ export type WorkspaceRoute =
 export type NavSection =
   'Practice & Intelligence' | 'Curriculum' | 'Account & Offline' | 'Governance';
 
+export type RouteAccessLevel = 'public' | 'student' | 'admin';
+
+export type PublicAuthViewKind = 'login' | 'register' | 'forgot-password' | 'verify-email';
+
 export interface RouteDefinition {
   readonly id: WorkspaceRoute;
   readonly path: string;
   readonly label: string;
   readonly section: NavSection;
+  readonly accessLevel: RouteAccessLevel;
   readonly requiredPermission?: Permission;
   readonly deniedTitle?: string;
   readonly deniedDescription?: string;
@@ -34,6 +39,7 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/cbt',
     label: 'Practice & CBT',
     section: 'Practice & Intelligence',
+    accessLevel: 'student',
     requiredPermission: Permission.EXAM_PRACTICE,
     deniedTitle: 'Sign in to launch CBT practice',
     deniedDescription:
@@ -44,6 +50,7 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/analytics',
     label: 'Historical Analytics',
     section: 'Practice & Intelligence',
+    accessLevel: 'student',
     requiredPermission: Permission.ANALYTICS_READ,
     deniedTitle: 'Analytics access required',
     deniedDescription:
@@ -54,6 +61,7 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/predictions',
     label: 'Topic Predictions',
     section: 'Practice & Intelligence',
+    accessLevel: 'student',
     requiredPermission: Permission.PREDICTION_READ,
     deniedTitle: 'Topic prediction access required',
     deniedDescription:
@@ -64,6 +72,7 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/mastery',
     label: 'Mastery & Study Plan',
     section: 'Practice & Intelligence',
+    accessLevel: 'student',
     requiredPermission: Permission.MASTERY_READ,
     deniedTitle: 'Sign in for personalized topic mastery',
     deniedDescription:
@@ -74,18 +83,21 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/subjects',
     label: 'Subjects',
     section: 'Curriculum',
+    accessLevel: 'public',
   },
   {
     id: 'syllabus',
     path: '/syllabus',
     label: 'Syllabus Tree',
     section: 'Curriculum',
+    accessLevel: 'public',
   },
   {
     id: 'import',
     path: '/import',
     label: 'Bulk Import',
     section: 'Curriculum',
+    accessLevel: 'admin',
     requiredPermission: Permission.SYLLABUS_IMPORT_BULK,
     deniedTitle: 'Curriculum administrator access required',
     deniedDescription:
@@ -96,12 +108,14 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/versions',
     label: 'Version History',
     section: 'Curriculum',
+    accessLevel: 'public',
   },
   {
     id: 'billing',
     path: '/billing',
     label: 'Subscriptions',
     section: 'Account & Offline',
+    accessLevel: 'student',
     requiredPermission: Permission.BILLING_READ_OWN,
     deniedTitle: 'Sign in to manage subscriptions',
     deniedDescription:
@@ -112,6 +126,7 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/offline',
     label: 'Offline & Sync',
     section: 'Account & Offline',
+    accessLevel: 'student',
     requiredPermission: Permission.OFFLINE_SYNC,
     deniedTitle: 'Sign in to manage offline packs & sync',
     deniedDescription:
@@ -122,6 +137,7 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/notifications',
     label: 'Notifications & Health',
     section: 'Governance',
+    accessLevel: 'student',
     requiredPermission: Permission.NOTIFICATION_READ,
     deniedTitle: 'Sign in to view notifications',
     deniedDescription:
@@ -132,6 +148,7 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/access',
     label: 'Access & Roles',
     section: 'Governance',
+    accessLevel: 'admin',
     requiredPermission: Permission.USER_READ,
     deniedTitle: 'Super Admin access required',
     deniedDescription:
@@ -142,6 +159,7 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
     path: '/audit',
     label: 'Audit Trail',
     section: 'Governance',
+    accessLevel: 'admin',
     requiredPermission: Permission.AUDIT_READ,
     deniedTitle: 'Reviewer or administrator access required',
     deniedDescription:
@@ -154,6 +172,14 @@ const PATH_TO_ROUTE = new Map<string, WorkspaceRoute>([
   ...WORKSPACE_ROUTES.map((r) => [r.path, r.id] as const),
 ]);
 
+const PATH_TO_AUTH_VIEW = new Map<string, PublicAuthViewKind>([
+  ['/login', 'login'],
+  ['/signup', 'register'],
+  ['/register', 'register'],
+  ['/forgot-password', 'forgot-password'],
+  ['/verify-email', 'verify-email'],
+]);
+
 const ROUTE_BY_ID = new Map<WorkspaceRoute, RouteDefinition>(
   WORKSPACE_ROUTES.map((r) => [r.id, r]),
 );
@@ -162,6 +188,13 @@ export type WorkspaceLocationState =
   | {
       readonly kind: 'matched';
       readonly route: WorkspaceRoute;
+      readonly subjectId: string | null;
+      readonly versionId: string | null;
+    }
+  | {
+      readonly kind: 'auth';
+      readonly authView: PublicAuthViewKind;
+      readonly token: string | null;
       readonly subjectId: string | null;
       readonly versionId: string | null;
     }
@@ -192,6 +225,17 @@ export function parseWorkspaceLocation(pathname: string, search = ''): Workspace
   const subjectId = readOptionalParam(params, 'subjectId');
   const versionId = readOptionalParam(params, 'versionId');
 
+  const authView = PATH_TO_AUTH_VIEW.get(normalized);
+  if (authView) {
+    return {
+      kind: 'auth',
+      authView,
+      token: readOptionalParam(params, 'token'),
+      subjectId,
+      versionId,
+    };
+  }
+
   const route = PATH_TO_ROUTE.get(normalized);
   if (!route) {
     return {
@@ -208,6 +252,22 @@ export function parseWorkspaceLocation(pathname: string, search = ''): Workspace
     subjectId,
     versionId,
   };
+}
+
+export function buildAuthUrl(authView: PublicAuthViewKind, token?: string | null): string {
+  const basePath =
+    authView === 'register'
+      ? '/signup'
+      : authView === 'forgot-password'
+        ? '/forgot-password'
+        : authView === 'verify-email'
+          ? '/verify-email'
+          : '/login';
+  if (token && token.trim().length > 0) {
+    const params = new URLSearchParams({ token: token.trim() });
+    return `${basePath}?${params.toString()}`;
+  }
+  return basePath;
 }
 
 const SUBJECT_CONTEXT_ROUTES = new Set<WorkspaceRoute>([

@@ -6,15 +6,14 @@ import type {
 } from '../../../application/ports/job-queue.port.ts';
 import type { NotificationRepository } from '../../../application/ports/notifications.port.ts';
 import { NotFoundError } from '../../../domain/errors/app-error.ts';
-import type {
-  DomainOutboxRecord,
-  NotificationChannel,
-  NotificationRecord,
-  NotificationStatus,
-  NotificationTemplateKey,
+import {
+  MAX_OUTBOX_ATTEMPTS,
+  type DomainOutboxRecord,
+  type NotificationChannel,
+  type NotificationRecord,
+  type NotificationStatus,
+  type NotificationTemplateKey,
 } from '../../../domain/notifications/entities.ts';
-
-const MAX_OUTBOX_ATTEMPTS = 5;
 
 export class InMemoryNotificationRepository implements NotificationRepository {
   private readonly outbox = new Map<string, DomainOutboxRecord>();
@@ -107,17 +106,33 @@ export class InMemoryNotificationRepository implements NotificationRepository {
     outboxId: string,
     errorMessage: string,
     nextAttemptAtIso?: string,
-  ): Promise<void> {
+  ): Promise<DomainOutboxRecord | null> {
+    const existing = this.outbox.get(outboxId);
+    if (!existing) {
+      return null;
+    }
+    const updated: DomainOutboxRecord = {
+      ...existing,
+      status: 'FAILED',
+      attempts: existing.attempts + 1,
+      lastError: errorMessage.slice(0, 500),
+      nextAttemptAt: nextAttemptAtIso ?? new Date(Date.now() + 5_000).toISOString(),
+    };
+    this.outbox.set(outboxId, updated);
+    return updated;
+  }
+
+  public async resetOutboxForRetry(outboxId: string): Promise<void> {
     const existing = this.outbox.get(outboxId);
     if (!existing) {
       return;
     }
     this.outbox.set(outboxId, {
       ...existing,
-      status: 'FAILED',
-      attempts: existing.attempts + 1,
-      lastError: errorMessage.slice(0, 500),
-      nextAttemptAt: nextAttemptAtIso ?? new Date(Date.now() + 5_000).toISOString(),
+      status: 'PENDING',
+      attempts: 0,
+      lastError: null,
+      nextAttemptAt: new Date().toISOString(),
     });
   }
 

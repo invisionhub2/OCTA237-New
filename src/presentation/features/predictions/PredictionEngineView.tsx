@@ -135,12 +135,22 @@ export default function PredictionEngineView({
   if (!user) {
     return (
       <EmptyState
-        title="Sign in to view calibrated UTME forecasts"
-        description="Rolling-origin backtested topic probabilities, calibration metrics, and comparative strategies require an authenticated session."
+        title="Sign in to view UTME topic forecasts"
+        description="Rolling-origin backtested topic forecasts, calibration metrics, and comparative strategies require an authenticated session."
         action={<Button onClick={openAuthModal}>Sign in</Button>}
       />
     );
   }
+
+  const isUncalibrated =
+    latest !== null && latest.run.backtestMetrics.evaluationStatus === 'INSUFFICIENT_EVIDENCE';
+  const totalHoldoutSamples = latest
+    ? latest.run.backtestMetrics.calibrationCurve.reduce((sum, bin) => sum + bin.count, 0)
+    : 0;
+  const isLimitedSample =
+    latest !== null &&
+    !isUncalibrated &&
+    (latest.run.backtestMetrics.foldsEvaluated < 3 || totalHoldoutSamples < 15);
 
   return (
     <div className="space-y-6">
@@ -150,8 +160,8 @@ export default function PredictionEngineView({
             UTME Topic Prediction Engine
           </h1>
           <p className="mt-1 text-sm text-muted">
-            Feature-normalized, calibrated topic forecasts validated with anti-leakage
-            rolling-origin backtesting.
+            Feature-normalized topic forecasts with anti-leakage rolling-origin backtesting and
+            explicit sample-coverage reporting.
           </p>
         </div>
 
@@ -227,21 +237,31 @@ export default function PredictionEngineView({
       ) : !latest ? (
         <EmptyState
           title="No prediction runs recorded"
-          description="Run a backtest and calibrated forecast for this subject to inspect topic probabilities."
+          description="Run a rolling-origin backtest and topic forecast for this subject to inspect coverage and scores."
         />
       ) : (
         <>
-          {/* Backtesting & Calibration Scorecard */}
-          {latest.run.backtestMetrics.evaluationStatus === 'INSUFFICIENT_EVIDENCE' ? (
+          {/* Backtesting & Calibration Status Banners */}
+          {isUncalibrated ? (
             <InlineAlert
               tone="warning"
-              message="Backtest Evidence Insufficient"
+              message="Backtest Evidence Insufficient — Heuristic Scores Only"
               details={[
                 latest.run.backtestMetrics.diagnosticReason ??
                   'Not enough multi-year observations exist to compute rolling-origin calibration error.',
+                'Percentages shown below are uncalibrated heuristic rankings and should not be interpreted as empirically verified probabilities.',
+              ]}
+            />
+          ) : isLimitedSample ? (
+            <InlineAlert
+              tone="info"
+              message="Limited Historical Backtest Sample"
+              details={[
+                `Evaluated across ${latest.run.backtestMetrics.foldsEvaluated} rolling fold(s) (${totalHoldoutSamples} topic-year holdout pairs). Expand multi-year question history for tighter calibration confidence.`,
               ]}
             />
           ) : null}
+
           <div className="grid gap-4 rounded-[var(--radius-surface)] border border-rule bg-surface p-5 shadow-[var(--shadow-surface)] sm:grid-cols-5">
             <div>
               <p className="text-xs text-muted">Active Model</p>
@@ -249,7 +269,12 @@ export default function PredictionEngineView({
                 {latest.run.modelVersion}
               </p>
               <p className="mt-0.5 text-xs text-muted">
-                Dataset: {latest.run.datasetVersion.slice(0, 18)}
+                Status:{' '}
+                {isUncalibrated
+                  ? 'Heuristic (uncalibrated)'
+                  : isLimitedSample
+                    ? 'Limited-sample backtest'
+                    : 'Backtested'}
               </p>
             </div>
             <div>
@@ -288,7 +313,8 @@ export default function PredictionEngineView({
                   : 'Insufficient history'}
               </p>
               <p className="mt-0.5 text-xs text-muted tabular-nums">
-                {latest.run.backtestMetrics.foldsEvaluated} rolling folds
+                {latest.run.backtestMetrics.foldsEvaluated} folds · {totalHoldoutSamples} holdout
+                pairs
               </p>
             </div>
             <div>
@@ -296,7 +322,9 @@ export default function PredictionEngineView({
               <p className="mt-1 font-mono text-lg font-bold text-ink tabular-nums">
                 UTME {latest.run.targetExamYear}
               </p>
-              <p className="mt-0.5 font-mono text-xs text-muted">Seed {latest.run.randomSeed}</p>
+              <p className="mt-0.5 font-mono text-xs text-muted">
+                Dataset {latest.run.datasetVersion.slice(0, 14)} · Seed {latest.run.randomSeed}
+              </p>
             </div>
           </div>
 
@@ -311,7 +339,7 @@ export default function PredictionEngineView({
                     Topic
                   </th>
                   <th scope="col" className="px-4 py-3 font-medium">
-                    Calibrated Probability
+                    {isUncalibrated ? 'Heuristic Score (Uncalibrated)' : 'Calibrated Probability'}
                   </th>
                   <th scope="col" className="px-4 py-3 font-medium">
                     Expected Share
@@ -330,7 +358,8 @@ export default function PredictionEngineView({
                     <td className="px-4 py-3">
                       <p className="font-medium text-ink">{p.topicTitle}</p>
                       <p className="font-mono text-xs text-muted">
-                        {p.topicCode} · {p.evidence.trendDirection}
+                        {p.topicCode} · {p.evidence.observedYears} obs yr(s) ·{' '}
+                        {p.evidence.trendDirection}
                       </p>
                     </td>
                     <td className="px-4 py-3">

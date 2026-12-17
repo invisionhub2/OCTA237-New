@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { ClientGatewayError } from '../../../application/ports/browser-workspace.port.ts';
 import type { Permission, Role } from '../../../domain/auth/rbac.ts';
 import { useBrowserServices } from '../../context/BrowserServicesContext.tsx';
 
@@ -15,10 +16,13 @@ interface AuthContextValue {
   readonly user: AuthUser | null;
   readonly permissions: ReadonlySet<Permission>;
   readonly needsAdminBootstrap: boolean;
+  readonly isRestoringSession: boolean;
+  readonly sessionError: string | null;
   readonly isAuthModalOpen: boolean;
   readonly can: (permission: Permission) => boolean;
   readonly openAuthModal: () => void;
   readonly closeAuthModal: () => void;
+  readonly clearSessionError: () => void;
   readonly login: (email: string, password: string) => Promise<void>;
   readonly register: (fullName: string, email: string, password: string) => Promise<void>;
   readonly bootstrapAdmin: (fullName: string, email: string, password: string) => Promise<void>;
@@ -46,6 +50,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [permissions, setPermissions] = useState<ReadonlySet<Permission>>(() => new Set());
   const [needsAdminBootstrap, setNeedsAdminBootstrap] = useState(false);
+  const [isRestoringSession, setIsRestoringSession] = useState(true);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
   const refreshBootstrapStatus = useCallback(async () => {
@@ -73,15 +79,38 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     void auth
       .restoreSession()
       .then((session) => {
-        if (!active || !session) {
+        if (!active) {
           return;
         }
-        setUser(session.user);
-        setPermissions(new Set(session.permissions));
-        offlineSync.setSessionActive?.(true);
+        setSessionError(null);
+        if (session) {
+          setUser(session.user);
+          setPermissions(new Set(session.permissions));
+          offlineSync.setSessionActive?.(true);
+        } else {
+          setUser(null);
+          setPermissions(new Set());
+          offlineSync.setSessionActive?.(false);
+        }
       })
-      .catch(() => {
-        // Unauthenticated or unreachable API leaves session signed out
+      .catch((err: unknown) => {
+        if (!active) {
+          return;
+        }
+        setUser(null);
+        setPermissions(new Set());
+        offlineSync.setSessionActive?.(false);
+        if (err instanceof ClientGatewayError) {
+          const ref = err.correlationId ? ` (Ref: ${err.correlationId})` : '';
+          setSessionError(`${err.message}${ref}`);
+        } else {
+          setSessionError('Unable to verify session with server.');
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setIsRestoringSession(false);
+        }
       });
 
     return () => {
@@ -93,6 +122,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     (result: { user: AuthUser; permissions: readonly Permission[] }) => {
       setUser(result.user);
       setPermissions(new Set(result.permissions));
+      setSessionError(null);
       setIsAuthModalOpen(false);
       offlineSync.setSessionActive?.(true);
     },
@@ -158,6 +188,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     } finally {
       setUser(null);
       setPermissions(new Set());
+      setSessionError(null);
       offlineSync.setSessionActive?.(false);
     }
   }, [auth, offlineSync]);
@@ -170,10 +201,13 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         user,
         permissions,
         needsAdminBootstrap,
+        isRestoringSession,
+        sessionError,
         isAuthModalOpen,
         can,
         openAuthModal: () => setIsAuthModalOpen(true),
         closeAuthModal: () => setIsAuthModalOpen(false),
+        clearSessionError: () => setSessionError(null),
         login,
         register,
         bootstrapAdmin,

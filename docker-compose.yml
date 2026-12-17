@@ -30,6 +30,9 @@ services:
       CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
       CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      EXTRACTION_STORAGE_DIR: /var/octa-storage/extraction
+    volumes:
+      - extraction_storage:/var/octa-storage/extraction
     depends_on:
       postgres:
         condition: service_healthy
@@ -153,3 +156,4 @@ networks:
 volumes:
   pg_data:
   redis_data:
+  extraction_storage:

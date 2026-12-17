@@ -1,8 +1,10 @@
 import { assertCan, Permission, type AuthenticatedActor } from '../../domain/auth/rbac.ts';
 import { computeBackoffDelayMs } from '../../domain/extraction/state-machine.ts';
-import type {
-  NotificationRecord,
-  NotificationTemplateKey,
+import {
+  MAX_OUTBOX_ATTEMPTS,
+  type DomainOutboxRecord,
+  type NotificationRecord,
+  type NotificationTemplateKey,
 } from '../../domain/notifications/entities.ts';
 import {
   renderNotificationTemplate,
@@ -10,9 +12,14 @@ import {
 } from '../../domain/notifications/templates.ts';
 import type { AuditLogRepository, UserRepository } from '../ports/auth.repository.port.ts';
 import type { EventBus } from '../ports/event-bus.port.ts';
-import type { DeadLetterJobRecord, JobQueuePort } from '../ports/job-queue.port.ts';
+import type {
+  DeadLetterJobRecord,
+  JobDeadLetterRepository,
+  JobQueuePort,
+} from '../ports/job-queue.port.ts';
 import type { Logger } from '../ports/logger.port.ts';
 import type {
+  ErrorMonitorPort,
   NotificationProviderPort,
   NotificationRepository,
 } from '../ports/notifications.port.ts';
@@ -27,6 +34,13 @@ export interface NotificationDispatchJobPayload {
   readonly correlationId?: string;
 }
 
+export interface OutboxEscalatedDlqPayload {
+  readonly outboxId: string;
+  readonly eventType: string;
+  readonly correlationId: string | null;
+  readonly originalPayload: Readonly<Record<string, unknown>>;
+}
+
 export class NotificationService {
   private readonly notificationRepo: NotificationRepository;
   private readonly provider: NotificationProviderPort;
@@ -35,7 +49,13 @@ export class NotificationService {
   private readonly jobQueue: JobQueuePort;
   private readonly eventBus: EventBus;
   private readonly logger: Logger;
+  private readonly deadLetterRepo: JobDeadLetterRepository | null;
+  private readonly errorMonitor: ErrorMonitorPort | null;
   private readonly onDeliveryOutcome?: (succeeded: boolean) => void;
+  private readonly customOutboxHandlers = new Map<
+    string,
+    (record: DomainOutboxRecord) => Promise<void>
+  >();
 
   constructor(deps: {
     readonly notificationRepo: NotificationRepository;
@@ -45,6 +65,8 @@ export class NotificationService {
     readonly jobQueue: JobQueuePort;
     readonly eventBus: EventBus;
     readonly logger: Logger;
+    readonly deadLetterRepo?: JobDeadLetterRepository;
+    readonly errorMonitor?: ErrorMonitorPort;
     readonly onDeliveryOutcome?: (succeeded: boolean) => void;
   }) {
     this.notificationRepo = deps.notificationRepo;
@@ -54,15 +76,43 @@ export class NotificationService {
     this.jobQueue = deps.jobQueue;
     this.eventBus = deps.eventBus;
     this.logger = deps.logger;
+    this.deadLetterRepo = deps.deadLetterRepo ?? null;
+    this.errorMonitor = deps.errorMonitor ?? null;
     this.onDeliveryOutcome = deps.onDeliveryOutcome;
   }
 
+  public registerOutboxHandler(
+    eventType: string,
+    handler: (record: DomainOutboxRecord) => Promise<void>,
+  ): void {
+    this.customOutboxHandlers.set(eventType, handler);
+  }
+
   public registerWorker(): void {
-    this.jobQueue.registerWorker<NotificationDispatchJobPayload>(
+    this.jobQueue.registerWorker<NotificationDispatchJobPayload | OutboxEscalatedDlqPayload>(
       'notifications-dispatch',
       2,
       async (ctx) => {
-        const { payload, attemptNumber, maxAttempts } = ctx;
+        const { attemptNumber, maxAttempts } = ctx;
+        if ('outboxId' in ctx.payload) {
+          const dlqPayload = ctx.payload;
+          await this.notificationRepo.resetOutboxForRetry?.(dlqPayload.outboxId);
+          await this.dispatchOutboxRecord({
+            id: dlqPayload.outboxId,
+            eventType: dlqPayload.eventType,
+            correlationId: dlqPayload.correlationId ?? null,
+            idempotencyKey: `dlq-replay:${dlqPayload.outboxId}`,
+            payload: dlqPayload.originalPayload,
+            status: 'PENDING',
+            attempts: 0,
+            lastError: null,
+            nextAttemptAt: new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+            dispatchedAt: null,
+          });
+          return;
+        }
+        const payload = ctx.payload;
         try {
           const result = await this.provider.sendEmail({
             toEmail: payload.toEmail,
@@ -160,24 +210,9 @@ export class NotificationService {
     }
 
     try {
-      await this.dispatchOutboxRecord(
-        record.id,
-        record.eventType,
-        record.payload,
-        record.correlationId,
-      );
+      await this.dispatchOutboxRecord(record);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Outbox dispatch error';
-      const delayMs = computeBackoffDelayMs(Math.max(1, record.attempts + 1), 1_000, 60_000);
-      const nextAttemptAtIso = new Date(Date.now() + delayMs).toISOString();
-      await this.notificationRepo.markOutboxFailed(record.id, msg, nextAttemptAtIso);
-      this.logger.warn('Outbox event dispatch deferred for retry', {
-        outboxId: record.id,
-        eventType: record.eventType,
-        correlationId: record.correlationId,
-        nextAttemptAtIso,
-        error: msg,
-      });
+      await this.handleOutboxFailure(record, err);
     }
   }
 
@@ -250,23 +285,74 @@ export class NotificationService {
 
     for (const entry of pending) {
       try {
-        await this.dispatchOutboxRecord(
-          entry.id,
-          entry.eventType,
-          entry.payload,
-          entry.correlationId,
-        );
+        await this.dispatchOutboxRecord(entry);
         processedCount += 1;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Outbox flush failed';
-        const delayMs = computeBackoffDelayMs(Math.max(1, entry.attempts + 1), 1_000, 60_000);
-        const nextAttemptAtIso = new Date(Date.now() + delayMs).toISOString();
-        await this.notificationRepo.markOutboxFailed(entry.id, msg, nextAttemptAtIso);
+        await this.handleOutboxFailure(entry, err);
       }
     }
 
     const pendingRemaining = await this.notificationRepo.countPendingOutboxEvents();
     return { processedCount, pendingRemaining };
+  }
+
+  private async handleOutboxFailure(record: DomainOutboxRecord, err: unknown): Promise<void> {
+    const msg = err instanceof Error ? err.message : 'Outbox dispatch error';
+    const delayMs = computeBackoffDelayMs(Math.max(1, record.attempts + 1), 1_000, 60_000);
+    const nextAttemptAtIso = new Date(Date.now() + delayMs).toISOString();
+    const updated = await this.notificationRepo.markOutboxFailed(record.id, msg, nextAttemptAtIso);
+    const totalAttempts = updated?.attempts ?? record.attempts + 1;
+
+    if (totalAttempts >= MAX_OUTBOX_ATTEMPTS) {
+      const queueName = record.eventType.startsWith('analytics.')
+        ? 'analytics-recompute'
+        : 'notifications-dispatch';
+      if (this.deadLetterRepo) {
+        await this.deadLetterRepo
+          .recordDeadLetter({
+            queueName,
+            idempotencyKey: `outbox-dlq:${record.idempotencyKey}`,
+            payload: {
+              outboxId: record.id,
+              eventType: record.eventType,
+              correlationId: record.correlationId,
+              originalPayload: record.payload,
+            },
+            errorMessage: msg,
+            attemptsMade: totalAttempts,
+          })
+          .catch((dlqErr) => {
+            this.logger.error('Failed to persist dead-letter record for exhausted outbox event', {
+              outboxId: record.id,
+              eventType: record.eventType,
+              error: dlqErr instanceof Error ? dlqErr.message : String(dlqErr),
+            });
+          });
+      }
+      this.errorMonitor?.captureException({
+        error: err,
+        correlationId: record.correlationId,
+        path: 'domain-outbox',
+        code: 'OUTBOX_MAX_ATTEMPTS_EXCEEDED',
+      });
+      this.logger.error('Domain outbox event exhausted max attempts and escalated to DLQ', {
+        outboxId: record.id,
+        eventType: record.eventType,
+        attempts: totalAttempts,
+        correlationId: record.correlationId,
+        error: msg,
+      });
+      return;
+    }
+
+    this.logger.warn('Outbox event dispatch deferred for retry', {
+      outboxId: record.id,
+      eventType: record.eventType,
+      attempts: totalAttempts,
+      correlationId: record.correlationId,
+      nextAttemptAtIso,
+      error: msg,
+    });
   }
 
   public async listUserNotifications(
@@ -330,12 +416,15 @@ export class NotificationService {
     return requeued;
   }
 
-  private async dispatchOutboxRecord(
-    outboxId: string,
-    _eventType: string,
-    payload: Readonly<Record<string, unknown>>,
-    correlationId: string | null,
-  ): Promise<void> {
+  private async dispatchOutboxRecord(record: DomainOutboxRecord): Promise<void> {
+    const customHandler = this.customOutboxHandlers.get(record.eventType);
+    if (customHandler) {
+      await customHandler(record);
+      await this.notificationRepo.markOutboxDispatched(record.id);
+      return;
+    }
+
+    const { id: outboxId, payload, correlationId } = record;
     const recipientUserId = String(payload.recipientUserId ?? '');
     const user = recipientUserId ? await this.users.findById(recipientUserId) : null;
     if (!user) {

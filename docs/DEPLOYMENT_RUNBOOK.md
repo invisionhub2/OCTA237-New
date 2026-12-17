@@ -3,10 +3,12 @@
 ## 1. CI/CD Pipeline Stages
 
 1. **`quality_and_tests`:** Runs `npm ci` and `npm run check` (`typecheck`, `arch:check`, `lint`, `format:check`, `test`, `build:client`, `build:server`).
-2. **`python_analytics_tests`:** Runs `pytest -v` in `python_analytics/`.
-3. **`container_build`:** Builds both `Dockerfile` (`node:22-bookworm-slim`) and `python_analytics/Dockerfile` (`python:3.11-slim`) with `load: true`, then boots disposable containers and verifies live HTTP `/api/v1/health`, `/api/v1/ready`, `/` (with a temporary `postgres:16-alpine` container), and `/health` (Python analytics).
-4. **`publish_images`:** On pushes to `staging` or `main`, publishes immutable SHA-tagged images (`sha-<commit-sha>`) for both services to the configured registry (defaulting to `ghcr.io` via `GITHUB_TOKEN`, or custom registry credentials).
-5. **`deploy_staging` / `deploy_production`:** Protected by GitHub Environments (`staging` and `production`), runs Drizzle SQL migrations before rolling out exact immutable `WEB_IMAGE` and `ANALYTICS_IMAGE` tags, validates post-deployment health/readiness endpoints, and triggers automatic rollback if post-deploy checks fail.
+2. **`postgres_integration_tests`:** Boots `postgres:16-alpine` and `redis:7-alpine` services, runs `npm run db:migrate` (`0000`–`0005`), `npm run db:seed`, and `REQUIRE_PG_TESTS=true npm run test`.
+3. **`python_analytics_tests`:** Runs `pytest -v` in `python_analytics/`.
+4. **`browser_e2e_tests`:** Builds the production client (`npm run build`), installs `playwright-core` + headless Chromium, and runs `npm run test:browser` (`axe-core` WCAG checks + auth/route gating + CBT guards).
+5. **`container_build`:** Builds both `Dockerfile` (`node:22-bookworm-slim`) and `python_analytics/Dockerfile` (`python:3.11-slim`) with `load: true`, then boots a TLS-enabled `postgres:16-alpine` + `redis:7-alpine` + `web` (`NODE_ENV=production`, `DATABASE_SSL=true`, `DATABASE_SSL_CA`) + `python_analytics` smoke stack verifying live `/api/v1/health`, `/api/v1/ready`, `/` and Python `/health`.
+6. **`publish_images`:** On pushes to `staging` or `main`, publishes immutable SHA-tagged images (`sha-<commit-sha>`) for both services to the configured registry (defaulting to `ghcr.io` via `GITHUB_TOKEN`, or custom registry credentials).
+7. **`deploy_staging` / `deploy_production`:** Protected by GitHub Environments (`staging` and `production`), runs Drizzle SQL migrations before rolling out exact immutable `WEB_IMAGE` and `ANALYTICS_IMAGE` tags, validates post-deployment health/readiness endpoints, and triggers automatic rollback if post-deploy checks fail.
 
 ---
 

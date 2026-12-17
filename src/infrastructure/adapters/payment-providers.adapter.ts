@@ -15,6 +15,7 @@ import {
   ExternalServiceError,
   ValidationError,
 } from '../../domain/errors/app-error.ts';
+import type { ServerRawEnvSource } from '../config/server-env.ts';
 
 function timingSafeHexEquals(a: string, b: string): boolean {
   const bufA = Buffer.from(a.toLowerCase(), 'utf8');
@@ -43,10 +44,14 @@ export class PaystackAdapter implements PaymentProviderAdapter {
   private readonly strictProduction: boolean;
   private readonly logger: Logger;
 
-  constructor(logger: Logger, strictProduction = defaultStrictProduction()) {
+  constructor(
+    logger: Logger,
+    strictProduction = defaultStrictProduction(),
+    rawEnv: ServerRawEnvSource = process.env,
+  ) {
     this.strictProduction = strictProduction;
-    this.secretKey = process.env.PAYSTACK_SECRET_KEY?.trim() ?? '';
-    const configuredWebhookSecret = process.env.PAYSTACK_WEBHOOK_SECRET?.trim() ?? '';
+    this.secretKey = rawEnv.PAYSTACK_SECRET_KEY?.trim() ?? '';
+    const configuredWebhookSecret = rawEnv.PAYSTACK_WEBHOOK_SECRET?.trim() ?? '';
     this.webhookSecret =
       configuredWebhookSecret ||
       this.secretKey ||
@@ -210,11 +215,15 @@ export class FlutterwaveAdapter implements PaymentProviderAdapter {
   private readonly strictProduction: boolean;
   private readonly logger: Logger;
 
-  constructor(logger: Logger, strictProduction = defaultStrictProduction()) {
+  constructor(
+    logger: Logger,
+    strictProduction = defaultStrictProduction(),
+    rawEnv: ServerRawEnvSource = process.env,
+  ) {
     this.strictProduction = strictProduction;
-    this.secretKey = process.env.FLUTTERWAVE_SECRET_KEY?.trim() ?? '';
+    this.secretKey = rawEnv.FLUTTERWAVE_SECRET_KEY?.trim() ?? '';
     this.webhookHash =
-      process.env.FLUTTERWAVE_WEBHOOK_HASH?.trim() ||
+      rawEnv.FLUTTERWAVE_WEBHOOK_HASH?.trim() ||
       (this.strictProduction ? '' : 'dev-sandbox-flutterwave-verif-hash');
     this.logger = logger;
   }
@@ -370,10 +379,14 @@ export class PaymentProviderFactory implements PaymentProviderRegistry {
   private readonly flutterwave: FlutterwaveAdapter;
   private readonly strictProduction: boolean;
 
-  constructor(logger: Logger, strictProduction = defaultStrictProduction()) {
+  constructor(
+    logger: Logger,
+    strictProduction = defaultStrictProduction(),
+    rawEnv: ServerRawEnvSource = process.env,
+  ) {
     this.strictProduction = strictProduction;
-    this.paystack = new PaystackAdapter(logger, strictProduction);
-    this.flutterwave = new FlutterwaveAdapter(logger, strictProduction);
+    this.paystack = new PaystackAdapter(logger, strictProduction, rawEnv);
+    this.flutterwave = new FlutterwaveAdapter(logger, strictProduction, rawEnv);
   }
 
   public getProvider(key: PaymentProviderKey): PaymentProviderAdapter {

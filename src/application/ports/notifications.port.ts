@@ -44,7 +44,8 @@ export interface NotificationRepository {
     outboxId: string,
     errorMessage: string,
     nextAttemptAtIso?: string,
-  ): Promise<void>;
+  ): Promise<DomainOutboxRecord | null>;
+  resetOutboxForRetry?(outboxId: string): Promise<void>;
 
   createNotificationIfNew(params: {
     readonly recipientUserId: string;

@@ -46,12 +46,13 @@ export class AppError extends Error {
     Object.setPrototypeOf(this, new.target.prototype);
   }
 
-  public toSafePayload(): SafeErrorPayload {
+  public toSafePayload(fallbackCorrelationId?: string): SafeErrorPayload {
+    const resolvedCorrelationId = this.correlationId ?? fallbackCorrelationId;
     return {
       code: this.code,
       message: this.isOperational ? this.message : 'An unexpected internal error occurred.',
       timestamp: this.timestamp,
-      ...(this.correlationId !== undefined ? { correlationId: this.correlationId } : {}),
+      ...(resolvedCorrelationId !== undefined ? { correlationId: resolvedCorrelationId } : {}),
       ...(this.isOperational && this.details !== undefined ? { details: this.details } : {}),
     };
   }

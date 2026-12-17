@@ -63,7 +63,9 @@ export interface DocumentStoragePort {
     readonly byteSize: number;
     readonly sha256: string;
   }>;
-  readSourceDocument(storageKey: string): Promise<Uint8Array | null>;
+  readSourceDocument(storageKey: string, expectedSha256?: string): Promise<Uint8Array | null>;
+  deleteSourceDocument(storageKey: string): Promise<boolean>;
+  listStorageKeys?(): Promise<readonly string[]>;
 }
 
 export interface AiClassificationTopicContext {
@@ -167,4 +169,5 @@ export interface ExtractionRepository {
     readonly reviewedBy: string;
     readonly promotedQuestionId?: string | null;
   }): Promise<ExtractionSegmentRecord>;
+  listReferencedStorageKeys(): Promise<readonly string[]>;
 }

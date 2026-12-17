@@ -69,7 +69,6 @@ jobs:
       - run: npm ci
       - run: npm run db:migrate
       - run: npm run db:seed
-      - run: npm run db:seed
       - run: npm run test
 
   python_analytics_tests:
@@ -86,9 +85,27 @@ jobs:
           pip install -r requirements.txt pytest
           pytest -v
 
+  browser_e2e_tests:
+    name: Playwright Chromium E2E & Accessibility Verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install Playwright Chromium & run real-browser E2E suite
+        run: |
+          npm install --no-save playwright-core
+          npx playwright-core install --with-deps chromium
+          npm run test:browser
+
   container_build:
     name: Reproducible Docker Build & Container Smoke Tests
-    needs: [quality_and_tests, postgres_integration_tests, python_analytics_tests]
+    needs:
+      [quality_and_tests, postgres_integration_tests, python_analytics_tests, browser_e2e_tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

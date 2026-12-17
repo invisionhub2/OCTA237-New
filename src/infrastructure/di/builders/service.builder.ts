@@ -134,6 +134,7 @@ export function buildApplicationServices(
     crypto: cryptoPort,
     jobQueue: providers.jobQueue,
     logger: providers.logger,
+    notificationRepo: repos.notifications,
   });
 
   const predictionService = new PredictionService({
@@ -173,6 +174,8 @@ export function buildApplicationServices(
     jobQueue: providers.jobQueue,
     eventBus: providers.eventBus,
     logger: providers.logger,
+    deadLetterRepo: repos.deadLetters,
+    errorMonitor: providers.errorMonitor,
     onDeliveryOutcome: (succeeded) => {
       providers.metrics.recordNotificationOutcome(succeeded);
     },

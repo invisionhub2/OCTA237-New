@@ -54,8 +54,9 @@ async function startServer(): Promise<void> {
   }
 
   app.use('/api/v1', createApiV1Router(container));
-  app.use('/api', (_req, res) => {
-    const serialized = serializeHttpError(new NotFoundError('API endpoint'));
+  app.use('/api', (req, res) => {
+    const correlationId = (req as { correlationId?: string }).correlationId;
+    const serialized = serializeHttpError(new NotFoundError('API endpoint'), correlationId);
     res.status(serialized.statusCode).json(serialized.body);
   });
 

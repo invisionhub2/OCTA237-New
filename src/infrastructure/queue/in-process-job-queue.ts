@@ -9,6 +9,7 @@ import type {
   QueuedJobContext,
 } from '../../application/ports/job-queue.port.ts';
 import type { Logger } from '../../application/ports/logger.port.ts';
+import { ConfigurationError } from '../../domain/errors/app-error.ts';
 import { computeBackoffDelayMs } from '../../domain/extraction/state-machine.ts';
 
 interface PendingTask<TPayload = unknown> {
@@ -36,12 +37,23 @@ export class InProcessJobQueueAdapter implements JobQueuePort {
   private readonly seenKeys = new Map<string, string>();
   private readonly deadLetters = new Map<string, DeadLetterJobRecord>();
   private readonly deadLetterRepo: JobDeadLetterRepository | null;
+  private readonly requirePersistentDlq: boolean;
   private readonly logger: Logger;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 
-  constructor(logger: Logger, deadLetterRepo?: JobDeadLetterRepository) {
+  constructor(
+    logger: Logger,
+    deadLetterRepo?: JobDeadLetterRepository,
+    options?: { readonly requirePersistentDlq?: boolean },
+  ) {
     this.logger = logger;
     this.deadLetterRepo = deadLetterRepo ?? null;
+    this.requirePersistentDlq = options?.requirePersistentDlq ?? false;
+    if (this.requirePersistentDlq && !this.deadLetterRepo) {
+      throw new ConfigurationError(
+        'Persistent JobDeadLetterRepository is required when requirePersistentDlq is enabled.',
+      );
+    }
   }
 
   public registerWorker<TPayload>(

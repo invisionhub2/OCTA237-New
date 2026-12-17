@@ -1,9 +1,10 @@
 import 'dotenv/config';
+import { pathToFileURL } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { computeSyllabusChecksum } from '../domain/curriculum/syllabus-tree.ts';
 import { extractSearchableText } from '../domain/questions/content-blocks.ts';
 import { computeQuestionChecksum } from '../domain/questions/question-version.service.ts';
-import { createDrizzleDb, getDatabasePool } from './index.ts';
+import { createDrizzleDb, getDatabasePool, type AppDatabase } from './index.ts';
 import {
   questions,
   questionVersions,
@@ -13,8 +14,8 @@ import {
 } from './schema.ts';
 import { INITIAL_JAMB_QUESTIONS, INITIAL_JAMB_SUBJECTS } from './seed-data.ts';
 
-async function seed(): Promise<void> {
-  const db = createDrizzleDb();
+export async function runSeed(providedDb?: AppDatabase): Promise<void> {
+  const db = providedDb ?? createDrizzleDb();
 
   const subjectByCode = new Map<string, { id: string; publishedVersionId: string | null }>();
   const topicIdByCode = new Map<string, string>();
@@ -258,14 +259,26 @@ async function seed(): Promise<void> {
     }
   }
 
-  await getDatabasePool().end();
-  // eslint-disable-next-line no-console -- CLI seed feedback
-  console.info(
-    'JAMB curriculum, question bank, CBT configs, and subscription plans seed completed.',
-  );
+  if (!providedDb) {
+    await getDatabasePool().end();
+  }
 }
 
-seed().catch((error: unknown) => {
-  console.error('Seed failed:', error);
-  process.exit(1);
-});
+const isDirectExecution =
+  typeof process.argv[1] === 'string' &&
+  (import.meta.url === pathToFileURL(process.argv[1]).href ||
+    process.argv[1].endsWith('src/db/seed.ts'));
+
+if (isDirectExecution) {
+  runSeed()
+    .then(() => {
+      // eslint-disable-next-line no-console -- CLI seed feedback
+      console.info(
+        'JAMB curriculum, question bank, CBT configs, and subscription plans seed completed.',
+      );
+    })
+    .catch((error: unknown) => {
+      console.error('Seed failed:', error);
+      process.exit(1);
+    });
+}

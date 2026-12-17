@@ -150,6 +150,7 @@ export function createTestDependencies(overrides?: {
   readonly customCurriculum?: Partial<BrowserAppDependencies['curriculum']>;
   readonly customOfflineSync?: Partial<BrowserAppDependencies['offlineSync']>;
   readonly customMastery?: Partial<BrowserAppDependencies['mastery']>;
+  readonly customPredictions?: Partial<BrowserAppDependencies['predictions']>;
 }): BrowserAppDependencies {
   const role = overrides?.authenticatedRole ?? null;
   const studentUser = {
@@ -478,6 +479,7 @@ export function createTestDependencies(overrides?: {
       runPredictionModel: async () => {
         throw new Error('Not mocked');
       },
+      ...overrides?.customPredictions,
     },
     mastery: {
       getStudentMastery: async () => ({

@@ -1,13 +1,8 @@
 import 'dotenv/config';
 import { defineConfig } from 'drizzle-kit';
+import { buildPgPoolConfig } from './src/db/index.ts';
 
-const databaseUrl = process.env.DATABASE_URL;
-
-if (!databaseUrl) {
-  throw new Error(
-    'DATABASE_URL must be set to run Drizzle Kit migrations against Supabase PostgreSQL.',
-  );
-}
+const poolCfg = buildPgPoolConfig();
 
 export default defineConfig({
   schema: './src/db/schema.ts',
@@ -15,7 +10,8 @@ export default defineConfig({
   dialect: 'postgresql',
   schemaFilter: ['public'],
   dbCredentials: {
-    url: databaseUrl,
+    url: poolCfg.connectionString!,
+    ssl: poolCfg.ssl,
   },
   strict: true,
   verbose: true,

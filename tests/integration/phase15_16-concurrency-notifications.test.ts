@@ -13,7 +13,12 @@ import { CbtService } from '../../src/application/services/cbt.service.ts';
 import { CurriculumService } from '../../src/application/services/curriculum.service.ts';
 import { NotificationService } from '../../src/application/services/notification.service.ts';
 import { SubjectCategory } from '../../src/domain/curriculum/entities.ts';
-import { AuthorizationError, ConflictError } from '../../src/domain/errors/app-error.ts';
+import {
+  AuthorizationError,
+  ConfigurationError,
+  ConflictError,
+} from '../../src/domain/errors/app-error.ts';
+import { MAX_OUTBOX_ATTEMPTS } from '../../src/domain/notifications/entities.ts';
 import { PaymentProviderFactory } from '../../src/infrastructure/adapters/payment-providers.adapter.ts';
 import { VersionedMemoryCache } from '../../src/infrastructure/cache/versioned-memory-cache.ts';
 import { InMemoryEventBus } from '../../src/infrastructure/events/in-memory-event-bus.ts';
@@ -39,7 +44,9 @@ import {
   InMemoryJobDeadLetterRepository,
   InMemoryNotificationRepository,
 } from '../../src/infrastructure/persistence/memory/phase15.memory-repositories.ts';
+import { BullMqJobQueueAdapter } from '../../src/infrastructure/queue/bullmq-job-queue.ts';
 import { InProcessJobQueueAdapter } from '../../src/infrastructure/queue/in-process-job-queue.ts';
+import { StructuredErrorMonitor } from '../../src/infrastructure/monitoring/error-monitor.ts';
 import {
   generateSessionToken,
   hashPassword,
@@ -107,7 +114,7 @@ function buildTestEnvironment() {
   const cbtRepo = new InMemoryCbtRepository(phase914Store);
   const billingRepo = new InMemoryBillingRepository(phase914Store);
   const notificationRepo = new InMemoryNotificationRepository();
-  const paymentProviders = new PaymentProviderFactory(logger);
+  const paymentProviders = new PaymentProviderFactory(logger, false, {});
 
   const authService = new AuthService({ users, sessions, auditLogs, crypto: cryptoPort, eventBus });
   const curriculumService = new CurriculumService({
@@ -132,6 +139,7 @@ function buildTestEnvironment() {
     eventBus,
     crypto: cryptoPort,
   });
+  const errorMonitor = new StructuredErrorMonitor(logger);
   const notificationService = new NotificationService({
     notificationRepo,
     provider: emailProvider,
@@ -140,6 +148,8 @@ function buildTestEnvironment() {
     jobQueue,
     eventBus,
     logger,
+    deadLetterRepo,
+    errorMonitor,
   });
   notificationService.registerWorker();
   notificationService.registerEventListeners();
@@ -152,6 +162,7 @@ function buildTestEnvironment() {
     notificationService,
     notificationRepo,
     deadLetterRepo,
+    errorMonitor,
     jobQueue,
     emailProvider,
     paymentProviders,
@@ -437,6 +448,90 @@ describe('Phase 15 & 16 — Concurrency, Event Outbox, Retry/DLQ & Throughput', 
     assert.equal(recoveredDlqs.length, 1);
     assert.equal(recoveredDlqs[0]!.idempotencyKey, 'restart-persist-1');
     await freshQueueAfterRestart.close();
+    await env.jobQueue.close();
+  });
+
+  it('requires persistent dead-letter storage in strict mode and escalates exhausted outbox retries into DLQ with admin replay', async () => {
+    const logger = new ConsoleLogger(LogLevel.ERROR);
+    assert.throws(
+      () =>
+        new BullMqJobQueueAdapter('redis://127.0.0.1:6379', logger, undefined, {
+          requirePersistentDlq: true,
+        }),
+      ConfigurationError,
+    );
+    assert.throws(
+      () => new InProcessJobQueueAdapter(logger, undefined, { requirePersistentDlq: true }),
+      ConfigurationError,
+    );
+
+    const env = buildTestEnvironment();
+    const adminAuth = await env.authService.bootstrapFirstAdmin(
+      {
+        email: 'outbox-dlq-admin@jamb.edu.ng',
+        password: 'StrongPassword123!',
+        fullName: 'Outbox Admin',
+      },
+      { ipAddress: null, userAgent: null, correlationId: 'corr-outbox-dlq-0' },
+    );
+
+    let customFails = true;
+    env.notificationService.registerOutboxHandler('analytics.recompute_requested', async () => {
+      if (customFails) {
+        throw new Error('Analytics microservice unreachable');
+      }
+    });
+
+    for (let attempt = 0; attempt < MAX_OUTBOX_ATTEMPTS; attempt += 1) {
+      await env.notificationService.recordOutboxAndDispatch({
+        eventType: 'analytics.recompute_requested',
+        correlationId: 'corr-outbox-escalate',
+        idempotencyKey: 'outbox:analytics:escalate-1',
+        payload: { subjectId: 'sub-1', actorId: adminAuth.user.id },
+      });
+    }
+
+    assert.equal(await env.notificationRepo.countPendingOutboxEvents(), 0);
+    assert.ok(env.errorMonitor.getTotalCapturedCount() >= 1);
+
+    const analyticsDlqs = await env.deadLetterRepo.listDeadLetters('analytics-recompute');
+    assert.equal(analyticsDlqs.length, 1);
+    assert.equal(analyticsDlqs[0]!.idempotencyKey, 'outbox-dlq:outbox:analytics:escalate-1');
+    assert.equal(analyticsDlqs[0]!.attemptsMade, MAX_OUTBOX_ATTEMPTS);
+
+    // Exhausted custom/notification outbox escalation can also be retried cleanly
+    customFails = false;
+    const notifDlqRecord = await env.deadLetterRepo.recordDeadLetter({
+      queueName: 'notifications-dispatch',
+      idempotencyKey: 'outbox-dlq:manual-replay-1',
+      payload: {
+        outboxId: (
+          await env.notificationRepo.createOutboxEvent({
+            eventType: 'analytics.recompute_requested',
+            correlationId: 'corr-replay-dlq',
+            idempotencyKey: 'outbox:analytics:replay-1',
+            payload: { subjectId: 'sub-1', actorId: adminAuth.user.id },
+          })
+        ).record.id,
+        eventType: 'analytics.recompute_requested',
+        correlationId: 'corr-replay-dlq',
+        originalPayload: { subjectId: 'sub-1', actorId: adminAuth.user.id },
+      },
+      errorMessage: 'Transient analytics outage',
+      attemptsMade: MAX_OUTBOX_ATTEMPTS,
+    });
+
+    const replayed = await env.notificationService.retryDeadLetter(
+      adminAuth.user,
+      notifDlqRecord.id,
+      'corr-replay-admin',
+    );
+    assert.equal(replayed, true);
+    await waitFor(
+      async () => (await env.deadLetterRepo.listDeadLetters('notifications-dispatch')).length === 0,
+      3000,
+    );
+
     await env.jobQueue.close();
   });
 });

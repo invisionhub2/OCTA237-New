@@ -18,16 +18,9 @@ describe('Phase 16 — HTTP API Contract & Security Boundary Suite', () => {
   let adminToken = '';
   let studentToken = '';
 
-  const prevNodeEnv = process.env.NODE_ENV;
-  const prevDbUrl = process.env.DATABASE_URL;
-  const prevRedisUrl = process.env.REDIS_URL;
-
   before(async () => {
     // Run against deterministic clean in-memory container during test execution
-    process.env.NODE_ENV = 'test';
-    process.env.DATABASE_URL = '';
-    process.env.REDIS_URL = '';
-    container = createAppContainer();
+    container = createAppContainer({ NODE_ENV: 'test', DATABASE_URL: '', REDIS_URL: '' });
 
     const app = express();
     app.use(securityHeadersMiddleware);
@@ -82,9 +75,6 @@ describe('Phase 16 — HTTP API Contract & Security Boundary Suite', () => {
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });
-    process.env.NODE_ENV = prevNodeEnv;
-    process.env.DATABASE_URL = prevDbUrl;
-    process.env.REDIS_URL = prevRedisUrl;
   });
 
   it('serves /health and /ready probes with security and correlation headers', async () => {

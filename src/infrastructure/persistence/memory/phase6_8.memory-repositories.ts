@@ -781,6 +781,16 @@ export class InMemoryExtractionRepository implements ExtractionRepository {
     this.store.extractionSegments.set(updated.id, updated);
     return updated;
   }
+
+  public async listReferencedStorageKeys(): Promise<readonly string[]> {
+    const keys = new Set<string>();
+    for (const job of this.store.extractionJobs.values()) {
+      if (job.sourceStorageKey) {
+        keys.add(job.sourceStorageKey);
+      }
+    }
+    return Array.from(keys);
+  }
 }
 
 export class InMemoryMediaRepository implements MediaRepository {

@@ -62,18 +62,21 @@ export class ClientGatewayError extends Error {
   public readonly statusCode: number;
   public readonly code: string;
   public readonly details?: Readonly<Record<string, unknown>>;
+  public readonly correlationId?: string;
 
   constructor(
     message: string,
     statusCode: number,
     code: string,
     details?: Readonly<Record<string, unknown>>,
+    correlationId?: string,
   ) {
     super(message);
     this.name = new.target.name;
     this.statusCode = statusCode;
     this.code = code;
     this.details = details;
+    this.correlationId = correlationId;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }

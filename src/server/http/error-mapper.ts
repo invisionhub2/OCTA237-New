@@ -33,9 +33,12 @@ export function mapErrorCodeToHttpStatus(code: ErrorCode): number {
   return ERROR_CODE_TO_HTTP_STATUS[code] ?? 500;
 }
 
-export function serializeHttpError(error: AppError): SerializedHttpError {
+export function serializeHttpError(
+  error: AppError,
+  fallbackCorrelationId?: string,
+): SerializedHttpError {
   const statusCode = mapErrorCodeToHttpStatus(error.code);
-  const safePayload = error.toSafePayload();
+  const safePayload = error.toSafePayload(fallbackCorrelationId);
   return {
     statusCode,
     body: {

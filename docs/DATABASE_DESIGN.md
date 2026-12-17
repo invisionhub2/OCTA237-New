@@ -7,7 +7,7 @@ This document defines the complete database architecture, schema catalog, relati
 ## 1. Overview & Core Architecture
 
 - **Engine:** PostgreSQL 15+ (Production/Staging hosted via Supabase PostgreSQL connection pooler; containerized local testing via `postgres:16-alpine`).
-- **ORM & Migrations:** Drizzle ORM (`@drizzle-orm/node-postgres`, `drizzle-kit`) with strictly versioned, idempotent SQL migrations under `drizzle/` (`0000_initial.sql` to `0004_phase2_integrity_and_checks.sql`).
+- **ORM & Migrations:** Drizzle ORM (`@drizzle-orm/node-postgres`, `drizzle-kit`) with strictly versioned, idempotent SQL migrations under `drizzle/` (`0000_initial.sql` to `0005_remediation_integrity.sql`).
 - **Clean Architecture Boundaries:** Database schemas (`src/db/schema.ts`) and repository adapters (`src/infrastructure/persistence/drizzle/`) implement application port contracts (`src/application/ports/`) while keeping core domain logic (`src/domain/`) completely pure.
 
 ---
@@ -28,8 +28,9 @@ The database enforces five key cross-table and transactional invariants at the P
 
 ### Identity, Sessions & Governance
 
-- **`users`**: System user accounts (students, analysts, reviewers, curriculum admins, super admins) with optimistic locking (`lock_version >= 1`), lockout counters (`failed_login_attempts >= 0`), and unique email index.
+- **`users`**: System user accounts (students, analysts, reviewers, curriculum admins, super admins) with optimistic locking (`lock_version >= 1`), lockout counters (`failed_login_attempts >= 0`), email verification flag (`email_verified`), and unique email index.
 - **`sessions`**: Active authentication sessions storing SHA-256 hashes of bearer tokens (`token_hash`) with expiration and revocation timestamps.
+- **`verification_tokens`**: Single-use hashed verification and password-recovery tokens (`token_hash` unique, `purpose`, `expires_at`, `consumed_at`) referencing `users(id) ON DELETE CASCADE`.
 - **`audit_logs`**: Append-only administrative and security event log. Protected by a `BEFORE UPDATE OR DELETE OR TRUNCATE` trigger that raises `ERRCODE = '42501'` (`insufficient_privilege`), ensuring strict immutability.
 
 ### Curriculum & Syllabus
@@ -47,7 +48,7 @@ The database enforces five key cross-table and transactional invariants at the P
 
 ### Extraction & AI Classification Pipeline
 
-- **`extractionJobs`**: Asynchronous document ingestion and extraction jobs (idempotency key, status enum, segment counters, chunk size, attempt bounds).
+- **`extractionJobs`**: Asynchronous document ingestion and extraction jobs (idempotency key, status enum, source byte size/content hash/storage key, segment counters, chunk size, attempt bounds).
 - **`extractionSegments`**: Page-level extraction segments with AI classification confidence (`0..1`), review status, and suggested topic codes.
 
 ### CBT Practice & Examination Engine
@@ -75,11 +76,14 @@ The database enforces five key cross-table and transactional invariants at the P
 - **`paymentTransactions`**: Payment transaction ledger (`amount_ngn_kobo > 0`, status enum, unique idempotency key and provider reference).
 - **`paymentWebhookEvents`**: Payment gateway webhook event log (unique provider + external event ID, processing status enum).
 
-### Offline Sync & Notifications
+### Offline Sync, Persistent DLQ & Notifications
 
+- **`offlinePackDownloads`**: Server-authoritative offline pack tracking per `(user_id, subject_id)` enforcing subscription pack limits (`maxOfflinePacks`) independent of client state.
+- **`studyNotes`**: Persisted offline-capable student study notes with optimistic `version` and soft deletion (`is_deleted`) updated through `OfflineSyncService`.
 - **`offlineSyncReceipts`**: Offline operation deduplication and conflict resolution receipts (`server_version >= 1`, status enum).
-- **`domainOutboxEvents`**: Transactional outbox events for asynchronous dispatch (`attempts >= 0`, status enum).
+- **`domainOutboxEvents`**: Transactional outbox events for asynchronous dispatch (`attempts >= 0`, `next_attempt_at` backoff schedule, status enum).
 - **`notifications`**: User notifications and email/in-app delivery records (`attempts >= 0`, channel enum, status enum).
+- **`jobDeadLetters`**: Durable PostgreSQL Dead-Letter Queue storing exhausted async queue & outbox jobs (`queue_name`, `idempotency_key` unique, payload, error message, attempt count) for audited admin replay.
 
 ---
 

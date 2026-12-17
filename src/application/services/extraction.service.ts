@@ -1,5 +1,10 @@
 import { Permission, assertCan, type AuthenticatedActor } from '../../domain/auth/rbac.ts';
-import { ConflictError, NotFoundError, ValidationError } from '../../domain/errors/app-error.ts';
+import {
+  ConflictError,
+  InternalError,
+  NotFoundError,
+  ValidationError,
+} from '../../domain/errors/app-error.ts';
 import {
   AUTO_RECOMMEND_CONFIDENCE_THRESHOLD,
   type ExtractionJob,
@@ -220,55 +225,83 @@ export class ExtractionService {
     const maxAttempts = 3;
 
     let sourceStorageKey: string | null = null;
+    let newlySavedStorageKey: string | null = null;
     if (this.documentStorage && inspection.binaryBytes) {
       const safeName = input.sourceFilename.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+      const targetKey = `${subject.code}/${input.examYear}/${contentHash.slice(0, 24)}-${safeName}`;
+      const existingRefs = await this.extractionRepo.listReferencedStorageKeys();
+      const alreadyReferenced = existingRefs.includes(targetKey);
       const stored = await this.documentStorage.saveSourceDocument({
-        storageKey: `${subject.code}/${input.examYear}/${contentHash.slice(0, 24)}-${safeName}`,
+        storageKey: targetKey,
         contentType: input.contentType,
         data: inspection.binaryBytes,
       });
       sourceStorageKey = stored.storageKey;
+      if (!alreadyReferenced) {
+        newlySavedStorageKey = stored.storageKey;
+      }
     }
 
-    const job = await this.extractionRepo.createJob({
-      subjectId: subject.id,
-      syllabusVersionId: publishedVersion?.id ?? null,
-      idempotencyKey,
-      contentHash,
-      sourceFilename: input.sourceFilename.trim(),
-      contentType: input.contentType,
-      sourceByteSize: inspection.byteSize,
-      pageCount: inspection.pageCount,
-      sourceStorageKey,
-      examYear: input.examYear,
-      chunkSize,
-      concurrencyLimit,
-      maxAttempts,
-      createdBy: actor.id,
-    });
-
-    await this.jobQueue.enqueue<ExtractionQueuePayload>(
-      'extraction-jobs',
-      {
-        jobId: job.id,
+    let job: ExtractionJob;
+    try {
+      job = await this.extractionRepo.createJob({
         subjectId: subject.id,
         syllabusVersionId: publishedVersion?.id ?? null,
-        sourceFilename: job.sourceFilename,
+        idempotencyKey,
+        contentHash,
+        sourceFilename: input.sourceFilename.trim(),
         contentType: input.contentType,
+        sourceByteSize: inspection.byteSize,
+        pageCount: inspection.pageCount,
         sourceStorageKey,
-        rawTextContent: input.rawTextContent,
-        base64ImagePayload: sourceStorageKey ? undefined : input.base64ImagePayload,
+        examYear: input.examYear,
         chunkSize,
         concurrencyLimit,
-        correlationId,
-      },
-      {
-        idempotencyKey,
-        attempts: maxAttempts,
-        baseBackoffMs: 500,
-        maxBackoffMs: 12_000,
-      },
-    );
+        maxAttempts,
+        createdBy: actor.id,
+      });
+    } catch (error) {
+      if (newlySavedStorageKey && this.documentStorage) {
+        await this.documentStorage
+          .deleteSourceDocument(newlySavedStorageKey)
+          .catch(() => undefined);
+      }
+      throw error;
+    }
+
+    try {
+      await this.jobQueue.enqueue<ExtractionQueuePayload>(
+        'extraction-jobs',
+        {
+          jobId: job.id,
+          subjectId: subject.id,
+          syllabusVersionId: publishedVersion?.id ?? null,
+          sourceFilename: job.sourceFilename,
+          contentType: input.contentType,
+          sourceStorageKey,
+          rawTextContent: input.rawTextContent,
+          base64ImagePayload: sourceStorageKey ? undefined : input.base64ImagePayload,
+          chunkSize,
+          concurrencyLimit,
+          correlationId,
+        },
+        {
+          idempotencyKey,
+          attempts: maxAttempts,
+          baseBackoffMs: 500,
+          maxBackoffMs: 12_000,
+        },
+      );
+    } catch (error) {
+      await this.extractionRepo
+        .transitionJob({
+          jobId: job.id,
+          nextStatus: ExtractionJobStatus.FAILED_RETRYABLE,
+          errorMessage: error instanceof Error ? error.message : 'Queue enqueue failed.',
+        })
+        .catch(() => undefined);
+      throw error;
+    }
 
     await this.auditLogs.append({
       actorId: actor.id,
@@ -291,6 +324,43 @@ export class ExtractionService {
     });
 
     return { job, deduplicated: false };
+  }
+
+  /**
+   * Removes orphaned source files in durable storage that are no longer referenced
+   * by any extraction job record.
+   */
+  public async reconcileOrphanedDocuments(): Promise<{
+    readonly scannedKeys: number;
+    readonly deletedKeys: readonly string[];
+  }> {
+    if (!this.documentStorage?.listStorageKeys) {
+      return { scannedKeys: 0, deletedKeys: [] };
+    }
+    const [storedKeys, referencedKeys] = await Promise.all([
+      this.documentStorage.listStorageKeys(),
+      this.extractionRepo.listReferencedStorageKeys(),
+    ]);
+    const referencedSet = new Set(referencedKeys);
+    const deletedKeys: string[] = [];
+    for (const key of storedKeys) {
+      if (!referencedSet.has(key)) {
+        const deleted = await this.documentStorage.deleteSourceDocument(key);
+        if (deleted) {
+          deletedKeys.push(key);
+        }
+      }
+    }
+    if (deletedKeys.length > 0) {
+      this.logger.info('Reconciled orphaned extraction source documents', {
+        scannedKeys: storedKeys.length,
+        deletedCount: deletedKeys.length,
+      });
+    }
+    return {
+      scannedKeys: storedKeys.length,
+      deletedKeys,
+    };
   }
 
   public async retryDeadLetter(
@@ -573,8 +643,21 @@ export class ExtractionService {
       const storageKey = payload.sourceStorageKey ?? job.sourceStorageKey;
       const persistedBytes =
         storageKey && this.documentStorage
-          ? await this.documentStorage.readSourceDocument(storageKey)
+          ? await this.documentStorage.readSourceDocument(storageKey, job.contentHash)
           : null;
+      if (
+        storageKey &&
+        this.documentStorage &&
+        persistedBytes === null &&
+        !payload.rawTextContent &&
+        !payload.base64ImagePayload
+      ) {
+        throw new InternalError(
+          `Persisted extraction source document '${storageKey}' is missing from durable storage.`,
+          undefined,
+          payload.correlationId,
+        );
+      }
 
       const ocrInput: OcrExtractionInput = {
         sourceFilename: payload.sourceFilename,

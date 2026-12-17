@@ -315,4 +315,87 @@ describe('URL Routing & WorkspaceShell Navigation', () => {
     });
     assert.equal(window.location.pathname, '/syllabus');
   });
+
+  it('parses public auth routes cleanly, gates protected routes during session restoration, and resets access on logout', async () => {
+    const user = userEvent.setup();
+
+    assert.deepEqual(parseWorkspaceLocation('/login', ''), {
+      kind: 'auth',
+      authView: 'login',
+      token: null,
+      subjectId: null,
+      versionId: null,
+    });
+    assert.deepEqual(parseWorkspaceLocation('/signup', ''), {
+      kind: 'auth',
+      authView: 'register',
+      token: null,
+      subjectId: null,
+      versionId: null,
+    });
+    assert.deepEqual(parseWorkspaceLocation('/forgot-password', ''), {
+      kind: 'auth',
+      authView: 'forgot-password',
+      token: null,
+      subjectId: null,
+      versionId: null,
+    });
+    assert.deepEqual(parseWorkspaceLocation('/verify-email', '?token=verify-123'), {
+      kind: 'auth',
+      authView: 'verify-email',
+      token: 'verify-123',
+      subjectId: null,
+      versionId: null,
+    });
+
+    // 1. Render public /login route unauthenticated without triggering AccessDeniedState
+    resetDomLocation('/login');
+    const deps = createTestDependencies({ authenticatedRole: Role.STUDENT });
+    let resolveRestore: (value: null) => void = () => {};
+    deps.auth.restoreSession = () =>
+      new Promise<null>((resolve) => {
+        resolveRestore = resolve;
+      });
+
+    const { unmount } = renderWithProviders(<WorkspaceShell />, deps);
+    assert.ok(screen.getByRole('heading', { name: 'Sign in to OCTA237' }));
+    assert.equal(screen.queryByRole('region', { name: 'Access restriction' }), null);
+    resolveRestore(null);
+
+    // 2. Navigate to protected /cbt while session restore is pending -> shows Verifying session... skeleton first
+    unmount();
+    resetDomLocation('/cbt');
+    let resolveProtectedRestore: (value: null) => void = () => {};
+    const delayedDeps = createTestDependencies({ authenticatedRole: Role.STUDENT });
+    delayedDeps.auth.restoreSession = () =>
+      new Promise<null>((resolve) => {
+        resolveProtectedRestore = resolve;
+      });
+
+    renderWithProviders(<WorkspaceShell />, delayedDeps);
+    assert.ok(screen.getByLabelText('Verifying session...'));
+    assert.equal(screen.queryByRole('region', { name: 'Access restriction' }), null);
+
+    // Once restore resolves to null -> AccessDeniedState renders
+    resolveProtectedRestore(null);
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'Sign in to launch CBT practice' }));
+    });
+
+    // Sign in -> unlocks CBT; signing out re-locks /cbt immediately
+    await user.click(screen.getByRole('button', { name: 'Sign in to continue' }));
+    const authDialog = screen.getByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/^Email address/), 'adaeze@student.ng');
+    await user.type(within(authDialog).getByLabelText(/^Password/), 'SecurePass123!');
+    await user.click(within(authDialog).getByRole('button', { name: /^Sign in$/ }));
+
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: /Practice & CBT Engine/i }));
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => {
+      assert.ok(screen.getByRole('heading', { name: 'Sign in to launch CBT practice' }));
+    });
+  });
 });

@@ -11,6 +11,7 @@ import {
   RateLimitError,
   normalizeError,
 } from '../../domain/errors/app-error.ts';
+import { extractErrorCauseDiagnostics } from '../../infrastructure/monitoring/error-monitor.ts';
 import { serializeHttpError } from '../http/error-mapper.ts';
 
 export const SESSION_COOKIE_NAME = 'octa_session';
@@ -332,10 +333,13 @@ export function createErrorHandlerMiddleware(logger: Logger, errorMonitor?: Erro
   return (err: unknown, req: Request, res: Response, _next: NextFunction): void => {
     const typed = req as PlatformRequest;
     const correlationId = typed.correlationId || crypto.randomUUID();
-    const normalized = normalizeError(err, correlationId);
-    const serialized = serializeHttpError(normalized);
+    res.setHeader('X-Correlation-Id', correlationId);
 
-    if (!normalized.isOperational || normalized.internalMessage) {
+    const normalized = normalizeError(err, correlationId);
+    const serialized = serializeHttpError(normalized, correlationId);
+
+    if (!normalized.isOperational || normalized.internalMessage || serialized.statusCode >= 500) {
+      const causeDiag = extractErrorCauseDiagnostics(err);
       if (!normalized.isOperational) {
         errorMonitor?.captureException({
           error: err,
@@ -351,6 +355,10 @@ export function createErrorHandlerMiddleware(logger: Logger, errorMonitor?: Erro
         code: normalized.code,
         statusCode: serialized.statusCode,
         diagnostic: normalized.internalMessage ?? normalized.message,
+        causeCode: causeDiag.code,
+        causeConstraint: causeDiag.constraint,
+        causeTable: causeDiag.table,
+        causeMessage: causeDiag.message,
       });
     }
 

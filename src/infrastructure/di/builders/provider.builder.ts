@@ -27,7 +27,7 @@ import { PaymentProviderFactory } from '../../adapters/payment-providers.adapter
 import { PythonAnalyticsHttpAdapter } from '../../adapters/python-analytics.adapter.ts';
 import { RedisVersionedCache } from '../../cache/redis-versioned-cache.ts';
 import { VersionedMemoryCache } from '../../cache/versioned-memory-cache.ts';
-import type { ServerRuntimeConfig } from '../../config/server-env.ts';
+import type { ServerRawEnvSource, ServerRuntimeConfig } from '../../config/server-env.ts';
 import { InMemoryEventBus } from '../../events/in-memory-event-bus.ts';
 import { RedisEventBus } from '../../events/redis-event-bus.ts';
 import { ConsoleLogger } from '../../logging/console-logger.ts';
@@ -57,6 +57,7 @@ export interface ProviderBundle {
 export function buildExternalProviders(
   config: ServerRuntimeConfig,
   deadLetterRepo?: JobDeadLetterRepository,
+  rawEnv: ServerRawEnvSource = process.env,
 ): ProviderBundle {
   const logger = new ConsoleLogger(config.logLevel, {
     service: 'api',
@@ -75,10 +76,14 @@ export function buildExternalProviders(
     redisBus ?? new InMemoryEventBus(logger, () => metrics.recordDomainEvent());
   const cache: CachePort = redisCache ?? new VersionedMemoryCache(1000);
   const jobQueue: JobQueuePort = redisUrl
-    ? new BullMqJobQueueAdapter(redisUrl, logger, deadLetterRepo)
-    : new InProcessJobQueueAdapter(logger, deadLetterRepo);
+    ? new BullMqJobQueueAdapter(redisUrl, logger, deadLetterRepo, {
+        requirePersistentDlq: config.isStrictProduction,
+      })
+    : new InProcessJobQueueAdapter(logger, deadLetterRepo, {
+        requirePersistentDlq: config.isStrictProduction,
+      });
 
-  const paymentProviders = new PaymentProviderFactory(logger, config.isStrictProduction);
+  const paymentProviders = new PaymentProviderFactory(logger, config.isStrictProduction, rawEnv);
   const analyticsPipeline = new PythonAnalyticsHttpAdapter(logger);
   const emailProvider = new ResendEmailAdapter(logger, config.isStrictProduction);
   const mediaAdapter = new CloudinaryMediaAdapter();

@@ -92,7 +92,7 @@ function buildTestPlatform() {
   const billingRepo = new InMemoryBillingRepository(phase914Store);
   const syncRepo = new InMemoryOfflineSyncRepository(phase914Store);
 
-  const paymentProviders = new PaymentProviderFactory(logger);
+  const paymentProviders = new PaymentProviderFactory(logger, false, {});
   const pipeline = new PythonAnalyticsHttpAdapter(logger);
 
   const authService = new AuthService({

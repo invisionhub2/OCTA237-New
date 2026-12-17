@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { Pool } from 'pg';
-import { closeDatabasePool, getDatabasePool } from '../../src/db/index.ts';
+import { closeDatabasePool, createDrizzleDb, getDatabasePool } from '../../src/db/index.ts';
+import { runSeed } from '../../src/db/seed.ts';
 
 function isPgRequired(): boolean {
   return process.env.CI === 'true' || process.env.REQUIRE_PG_TESTS === 'true';
@@ -271,5 +272,34 @@ describe('Phase 2 & Remediation PostgreSQL Integrity, Constraints & Audit Immuta
         await pool.query('DELETE FROM subjects WHERE id = $1', [subjectId]);
       }
     }
+  });
+
+  it('verifies seed idempotency without duplicating subjects, topics, questions, plans, or exam configs', async () => {
+    if (!pool) {
+      return;
+    }
+    const db = createDrizzleDb();
+    await runSeed(db);
+
+    const countRows = async () => {
+      const res = await pool!.query<{ tbl: string; cnt: string }>(
+        `SELECT 'subjects' AS tbl, count(*)::text AS cnt FROM subjects
+         UNION ALL SELECT 'syllabus_versions', count(*)::text FROM syllabus_versions
+         UNION ALL SELECT 'syllabus_topics', count(*)::text FROM syllabus_topics
+         UNION ALL SELECT 'questions', count(*)::text FROM questions
+         UNION ALL SELECT 'question_versions', count(*)::text FROM question_versions
+         UNION ALL SELECT 'subscription_plans', count(*)::text FROM subscription_plans
+         UNION ALL SELECT 'exam_configs', count(*)::text FROM exam_configs`,
+      );
+      return Object.fromEntries(res.rows.map((r) => [r.tbl, Number(r.cnt)]));
+    };
+
+    const beforeCounts = await countRows();
+    await runSeed(db);
+    const afterCounts = await countRows();
+
+    assert.deepEqual(afterCounts, beforeCounts);
+    assert.ok((afterCounts.subjects ?? 0) >= 4);
+    assert.ok((afterCounts.subscription_plans ?? 0) >= 3);
   });
 });

@@ -8,13 +8,13 @@ This runbook documents the deployment topology, environment isolation, migration
 
 Never share credentials, databases, or webhook signing secrets across environments:
 
-| Environment     | `NODE_ENV`    | Database & Queue                                                                                        | External Providers                                                    |
-| :-------------- | :------------ | :------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------- |
-| **Development** | `development` | Optional local Supabase/Postgres (`DATABASE_URL` unset falls back to in-memory) & in-process queue      | Sandbox payment signatures & sandbox logged email output              |
-| **Staging**     | `production`  | Dedicated staging Supabase/PostgreSQL + internal Redis (`staging` branch CI gate)                       | Test Paystack/Flutterwave keys & sandbox email verified domain        |
-| **Production**  | `production`  | Managed Supabase PostgreSQL (Transaction/Session pooler) + dedicated Redis + Python analytics container | Live Paystack/Flutterwave webhook secrets, Resend API key, Sentry DSN |
+| Environment     | `NODE_ENV`    | Database & Queue                                                                                                               | External Providers                                                                |
+| :-------------- | :------------ | :----------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------- |
+| **Development** | `development` | Optional local Supabase/Postgres (`DATABASE_URL` unset falls back to in-memory) & in-process queue                             | Sandbox payment signatures & sandbox logged email output                          |
+| **Staging**     | `production`  | Dedicated staging Supabase/PostgreSQL (`DATABASE_SSL=true` + CA verification) + Redis (`REDIS_URL` required)                   | Live/Test Paystack & Flutterwave keys + webhook secrets (sandbox routes disabled) |
+| **Production**  | `production`  | Managed Supabase PostgreSQL (`rejectUnauthorized: true` + `DATABASE_SSL_CA`/`DATABASE_SSL_CA_PATH`) + Redis + Python analytics | Live Paystack/Flutterwave webhook secrets, Resend API key, Sentry DSN             |
 
-All infrastructure settings live strictly in environment variables (`.env.example`); server secrets are never prefixed with `VITE_`.
+All infrastructure settings live strictly in environment variables (`.env.example`); server secrets are never prefixed with `VITE_`. PostgreSQL TLS (`DATABASE_SSL=true`) and `REDIS_URL` are fail-fast required in `NODE_ENV=production|staging`.
 
 ---
 
@@ -35,9 +35,9 @@ Defined in `Dockerfile` and `docker-compose.yml`:
 
 ## 3. Database Migration Controls & Seeding
 
-Migrations are strictly versioned in `drizzle/` (`0000_initial.sql` through `0003_notifications_outbox.sql`):
+Migrations are strictly versioned in `drizzle/` (`0000_initial.sql` through `0005_remediation_integrity.sql`):
 
-1. **CI Gate (`.github/workflows/ci-cd.yml`):** Runs `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build`, Python `pytest`, and Docker build checks before any deployment step.
+1. **CI Gate (`.github/workflows/ci-cd.yml`):** Runs `npm run check`, `postgres_integration_tests` (`db:migrate` + `db:seed` + `REQUIRE_PG_TESTS=true npm run test`), `python_analytics_tests` (`pytest`), `browser_e2e_tests` (Playwright Chromium + `axe-core`), and TLS-enabled container smoke tests before any deployment step.
 2. **Pre-Rollout Migration Step:** Execute `npm run db:migrate` against staging first, then against production prior to rotating app replicas.
 3. **Bootstrap / Seed:** On a clean database, run `npm run db:seed` once (idempotent) to create baseline UTME subjects, syllabus versions, published questions, CBT configs, and subscription plans.
 
