@@ -1,4 +1,5 @@
 dist
+dev-dist
 dist-server
 node_modules
 coverage

@@ -25,6 +25,7 @@ assignGlobal('HTMLInputElement', dom.window.HTMLInputElement);
 assignGlobal('HTMLSelectElement', dom.window.HTMLSelectElement);
 assignGlobal('HTMLTextAreaElement', dom.window.HTMLTextAreaElement);
 assignGlobal('Element', dom.window.Element);
+assignGlobal('SVGElement', dom.window.SVGElement);
 assignGlobal('Node', dom.window.Node);
 assignGlobal('Event', dom.window.Event);
 assignGlobal('KeyboardEvent', dom.window.KeyboardEvent);

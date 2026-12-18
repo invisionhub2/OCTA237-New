@@ -208,6 +208,39 @@ async function run(): Promise<void> {
       uncaughtErrors.push(err.message);
     });
 
+    // -1. Verify public Landing Page (/) desktop layout, photography loading, interactive Hero & CBT simulator, FAQ accordion, overflow, and contrast
+    await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+    await page
+      .getByRole('heading', {
+        name: /Prepare smarter\. Practise with purpose\. Move closer to your goal\./i,
+      })
+      .waitFor();
+    const imagesLoaded = await page.evaluate(() => {
+      const imgs = Array.from(document.querySelectorAll('img'));
+      return imgs.map((img) => ({
+        alt: img.alt,
+        complete: img.complete,
+        naturalWidth: img.naturalWidth,
+      }));
+    });
+    assert.ok(imagesLoaded.length >= 2, 'Expected Hero and Library images on landing page');
+    for (const img of imagesLoaded) {
+      assert.ok(
+        img.complete && img.naturalWidth > 0,
+        `Landing image failed to load cleanly: ${img.alt}`,
+      );
+    }
+    await page.getByRole('radio', { name: /A\.\s*3/i }).click();
+    await page.getByText(/Incorrect · Answer is B \(5\)/i).waitFor();
+    await page.getByRole('radio', { name: /B\.\s*had left/i }).click();
+    await page.getByRole('button', { name: 'Calculator' }).click();
+    await page.getByRole('button', { name: 'Submit practice' }).click();
+    await page.getByText('Sample Practice Result').waitFor();
+    await page.getByRole('button', { name: 'Restart preview' }).click();
+    await page.getByRole('button', { name: 'Can I practise by subject and topic?' }).click();
+    await assertNoAxeContrastOrWcagViolations(page, 'Public Landing Page (desktop)');
+    await assertNoHorizontalPageOverflow(page, 'Public Landing Page (desktop)');
+
     // 0. Verify unauthenticated access to protected routes is strictly gated and public auth routes work
     await page.goto(`${baseUrl}/cbt`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { name: 'Sign in to launch CBT practice' }).waitFor();
@@ -406,12 +439,23 @@ async function run(): Promise<void> {
     await page.getByRole('button', { name: 'Start simulation' }).first().waitFor();
 
     // 6. Logout re-gates protected student route immediately
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole('link', { name: /Practice & CBT/i }).click();
     await page.getByRole('button', { name: 'Start simulation' }).first().waitFor();
     await page.getByRole('button', { name: 'Sign out' }).click();
     await page.getByRole('heading', { name: 'Sign in to launch CBT practice' }).waitFor();
 
-    // 7. 404 Not Found
+    // 7. Mobile 390x844 Public Landing Page & 404 Not Found
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+    await page
+      .getByRole('heading', {
+        name: /Prepare smarter\. Practise with purpose\. Move closer to your goal\./i,
+      })
+      .waitFor();
+    await assertNoAxeContrastOrWcagViolations(page, 'Public Landing Page (mobile 390x844)');
+    await assertNoHorizontalPageOverflow(page, 'Public Landing Page (mobile 390x844)');
+
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`${baseUrl}/unknown-route-404`, { waitUntil: 'networkidle' });
     await page.getByText(/Page not found/).waitFor();

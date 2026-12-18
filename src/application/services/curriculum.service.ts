@@ -84,10 +84,10 @@ export class CurriculumService {
     readonly category?: SubjectCategory;
     readonly search?: string;
     readonly includeInactive?: boolean;
-    readonly actor: AuthenticatedActor | null;
+    readonly actor?: AuthenticatedActor | null;
   }): Promise<CursorPage<SubjectWithVersionSummary>> {
     const canSeeInactive =
-      params.actor !== null && hasPermission(params.actor.role, Permission.SUBJECT_WRITE);
+      Boolean(params.actor) && hasPermission(params.actor!.role, Permission.SUBJECT_WRITE);
     return await this.subjects.listPaginated({
       cursor: params.cursor,
       limit: params.limit ?? 20,

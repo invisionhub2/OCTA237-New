@@ -1,4 +1,4 @@
-import { Permission } from '../../domain/auth/rbac.ts';
+import { Permission, Role } from '../../domain/auth/rbac.ts';
 
 export type WorkspaceRoute =
   | 'subjects'
@@ -21,6 +21,8 @@ export type NavSection =
 export type RouteAccessLevel = 'public' | 'student' | 'admin';
 
 export type PublicAuthViewKind = 'login' | 'register' | 'forgot-password' | 'verify-email';
+
+export type PublicInfoPageKind = 'about' | 'contact' | 'privacy' | 'terms';
 
 export interface RouteDefinition {
   readonly id: WorkspaceRoute;
@@ -167,10 +169,9 @@ export const WORKSPACE_ROUTES: readonly RouteDefinition[] = [
   },
 ];
 
-const PATH_TO_ROUTE = new Map<string, WorkspaceRoute>([
-  ['/', 'subjects'],
-  ...WORKSPACE_ROUTES.map((r) => [r.path, r.id] as const),
-]);
+const PATH_TO_ROUTE = new Map<string, WorkspaceRoute>(
+  WORKSPACE_ROUTES.map((r) => [r.path, r.id] as const),
+);
 
 const PATH_TO_AUTH_VIEW = new Map<string, PublicAuthViewKind>([
   ['/login', 'login'],
@@ -180,11 +181,23 @@ const PATH_TO_AUTH_VIEW = new Map<string, PublicAuthViewKind>([
   ['/verify-email', 'verify-email'],
 ]);
 
+const PATH_TO_INFO_PAGE = new Map<string, PublicInfoPageKind>([
+  ['/about', 'about'],
+  ['/contact', 'contact'],
+  ['/privacy', 'privacy'],
+  ['/terms', 'terms'],
+]);
+
 const ROUTE_BY_ID = new Map<WorkspaceRoute, RouteDefinition>(
   WORKSPACE_ROUTES.map((r) => [r.id, r]),
 );
 
 export type WorkspaceLocationState =
+  | {
+      readonly kind: 'landing';
+      readonly subjectId: string | null;
+      readonly versionId: string | null;
+    }
   | {
       readonly kind: 'matched';
       readonly route: WorkspaceRoute;
@@ -195,6 +208,12 @@ export type WorkspaceLocationState =
       readonly kind: 'auth';
       readonly authView: PublicAuthViewKind;
       readonly token: string | null;
+      readonly subjectId: string | null;
+      readonly versionId: string | null;
+    }
+  | {
+      readonly kind: 'info';
+      readonly infoPage: PublicInfoPageKind;
       readonly subjectId: string | null;
       readonly versionId: string | null;
     }
@@ -225,12 +244,30 @@ export function parseWorkspaceLocation(pathname: string, search = ''): Workspace
   const subjectId = readOptionalParam(params, 'subjectId');
   const versionId = readOptionalParam(params, 'versionId');
 
+  if (normalized === '/') {
+    return {
+      kind: 'landing',
+      subjectId,
+      versionId,
+    };
+  }
+
   const authView = PATH_TO_AUTH_VIEW.get(normalized);
   if (authView) {
     return {
       kind: 'auth',
       authView,
       token: readOptionalParam(params, 'token'),
+      subjectId,
+      versionId,
+    };
+  }
+
+  const infoPage = PATH_TO_INFO_PAGE.get(normalized);
+  if (infoPage) {
+    return {
+      kind: 'info',
+      infoPage,
       subjectId,
       versionId,
     };
@@ -252,6 +289,33 @@ export function parseWorkspaceLocation(pathname: string, search = ''): Workspace
     subjectId,
     versionId,
   };
+}
+
+export function buildInfoUrl(infoPage: PublicInfoPageKind): string {
+  return `/${infoPage}`;
+}
+
+export function getDefaultRouteForSession(
+  role: Role | null | undefined,
+  permissions: readonly Permission[] | ReadonlySet<Permission>,
+): WorkspaceRoute {
+  const permSet = permissions instanceof Set ? permissions : new Set(permissions);
+  if (role === Role.STUDENT && permSet.has(Permission.EXAM_PRACTICE)) {
+    return 'cbt';
+  }
+  if (permSet.has(Permission.USER_READ)) {
+    return 'access';
+  }
+  if (permSet.has(Permission.AUDIT_READ)) {
+    return 'audit';
+  }
+  if (permSet.has(Permission.SYLLABUS_IMPORT_BULK)) {
+    return 'import';
+  }
+  if (permSet.has(Permission.ANALYTICS_READ)) {
+    return 'analytics';
+  }
+  return 'subjects';
 }
 
 export function buildAuthUrl(authView: PublicAuthViewKind, token?: string | null): string {

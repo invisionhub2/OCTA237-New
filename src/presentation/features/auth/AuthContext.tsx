@@ -12,6 +12,11 @@ export interface AuthUser {
   readonly emailVerified?: boolean;
 }
 
+export interface AuthSessionSummary {
+  readonly user: AuthUser;
+  readonly permissions: readonly Permission[];
+}
+
 interface AuthContextValue {
   readonly user: AuthUser | null;
   readonly permissions: ReadonlySet<Permission>;
@@ -23,9 +28,17 @@ interface AuthContextValue {
   readonly openAuthModal: () => void;
   readonly closeAuthModal: () => void;
   readonly clearSessionError: () => void;
-  readonly login: (email: string, password: string) => Promise<void>;
-  readonly register: (fullName: string, email: string, password: string) => Promise<void>;
-  readonly bootstrapAdmin: (fullName: string, email: string, password: string) => Promise<void>;
+  readonly login: (email: string, password: string) => Promise<AuthSessionSummary>;
+  readonly register: (
+    fullName: string,
+    email: string,
+    password: string,
+  ) => Promise<AuthSessionSummary>;
+  readonly bootstrapAdmin: (
+    fullName: string,
+    email: string,
+    password: string,
+  ) => Promise<AuthSessionSummary>;
   readonly requestEmailVerification: () => Promise<{
     readonly status: 'SENT' | 'ALREADY_VERIFIED' | 'SANDBOX_PREVIEW';
     readonly deliveryMode: 'live' | 'sandbox';
@@ -130,26 +143,29 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   );
 
   const login = useCallback(
-    async (email: string, password: string) => {
+    async (email: string, password: string): Promise<AuthSessionSummary> => {
       const result = await auth.login(email, password);
       applySession(result);
+      return { user: result.user, permissions: result.permissions };
     },
     [auth, applySession],
   );
 
   const register = useCallback(
-    async (fullName: string, email: string, password: string) => {
+    async (fullName: string, email: string, password: string): Promise<AuthSessionSummary> => {
       const result = await auth.register(fullName, email, password);
       applySession(result);
+      return { user: result.user, permissions: result.permissions };
     },
     [auth, applySession],
   );
 
   const bootstrapAdmin = useCallback(
-    async (fullName: string, email: string, password: string) => {
+    async (fullName: string, email: string, password: string): Promise<AuthSessionSummary> => {
       const result = await auth.bootstrapAdmin(fullName, email, password);
       setNeedsAdminBootstrap(false);
       applySession(result);
+      return { user: result.user, permissions: result.permissions };
     },
     [auth, applySession],
   );

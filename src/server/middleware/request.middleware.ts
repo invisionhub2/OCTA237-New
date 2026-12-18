@@ -304,7 +304,7 @@ export function createCsrfProtectionMiddleware(appBaseUrl: string) {
 
 export function requireAuth(req: Request, _res: Response, next: NextFunction): void {
   const typed = req as PlatformRequest;
-  if (typed.actor === null) {
+  if (!typed.actor) {
     next(new AuthenticationError('Sign in required to access this resource.', typed.correlationId));
     return;
   }
@@ -314,7 +314,7 @@ export function requireAuth(req: Request, _res: Response, next: NextFunction): v
 export function requirePermission(permission: Permission) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     const typed = req as PlatformRequest;
-    if (typed.actor === null) {
+    if (!typed.actor) {
       next(
         new AuthenticationError('Sign in required to access this resource.', typed.correlationId),
       );

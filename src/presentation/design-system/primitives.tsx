@@ -197,9 +197,9 @@ function useAccessibleDialogLayer({
 }
 
 /* ----------------------------------------------------------------------------
- * Button
+ * Button (with Scholar Glow gradient & achievement variants)
  * -------------------------------------------------------------------------- */
-type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'gradient' | 'amber';
 type ButtonSize = 'sm' | 'md';
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -211,9 +211,13 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANT_CLASSES: Readonly<Record<ButtonVariant, string>> = {
   primary:
-    'bg-accent text-white hover:bg-accent-hover disabled:opacity-55 border border-transparent',
+    'bg-accent text-white hover:bg-accent-hover shadow-[var(--shadow-surface)] disabled:opacity-55 border border-transparent',
+  gradient:
+    'glow-grad-learning text-white shadow-[var(--shadow-gloss)] hover:brightness-110 active:translate-y-px disabled:opacity-55 border border-white/15',
+  amber:
+    'glow-grad-achievement text-[var(--color-brand-navy)] font-bold shadow-[var(--shadow-surface)] hover:brightness-105 active:translate-y-px disabled:opacity-55 border border-[#D99B38]/40',
   secondary:
-    'bg-surface text-ink border border-rule-strong hover:bg-surface-subtle disabled:opacity-55',
+    'bg-surface text-ink border border-rule-strong hover:bg-surface-subtle hover:border-accent/40 disabled:opacity-55',
   ghost:
     'bg-transparent text-ink-secondary hover:bg-surface-subtle hover:text-ink border border-transparent disabled:opacity-55',
   danger:
@@ -243,7 +247,7 @@ export function Button({
       type={type}
       disabled={isDisabled}
       aria-busy={loading || undefined}
-      className={`inline-flex items-center justify-center gap-2 rounded-[var(--radius-control)] font-medium whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 rounded-[var(--radius-control)] font-semibold whitespace-nowrap shrink-0 transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
       {...props}
     >
       {loading ? (
@@ -254,6 +258,94 @@ export function Button({
       ) : null}
       {children}
     </button>
+  );
+}
+
+/* ----------------------------------------------------------------------------
+ * Scholar Glow Surface & Feedback Components
+ * -------------------------------------------------------------------------- */
+export function GlossyCard({
+  tone = 'light',
+  className = '',
+  children,
+}: {
+  readonly tone?: 'light' | 'dark' | 'gradient';
+  readonly className?: string;
+  readonly children: ReactNode;
+}) {
+  const surfaceClass =
+    tone === 'dark'
+      ? 'glow-glass-dark text-white'
+      : tone === 'gradient'
+        ? 'glow-grad-learning text-white border border-white/15 shadow-[var(--shadow-gloss-dark)]'
+        : 'glow-glass-light text-ink';
+  return (
+    <div className={`rounded-[var(--radius-surface)] ${surfaceClass} ${className}`}>{children}</div>
+  );
+}
+
+export function StatusBadge({
+  tone = 'neutral',
+  children,
+  className = '',
+}: {
+  readonly tone?: 'neutral' | 'indigo' | 'success' | 'warning' | 'danger';
+  readonly children: ReactNode;
+  readonly className?: string;
+}) {
+  const classes =
+    tone === 'indigo'
+      ? 'border-accent/25 bg-accent-tint text-accent'
+      : tone === 'success'
+        ? 'border-state-published/25 bg-state-published-tint text-state-published'
+        : tone === 'warning'
+          ? 'border-state-amber/30 bg-state-amber-tint text-state-amber'
+          : tone === 'danger'
+            ? 'border-state-danger/30 bg-state-danger-tint text-state-danger'
+            : 'border-rule bg-surface-subtle text-ink-secondary';
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold whitespace-nowrap ${classes} ${className}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function ProgressBar({
+  value,
+  max = 100,
+  label,
+  tone = 'knowledge',
+}: {
+  readonly value: number;
+  readonly max?: number;
+  readonly label?: string;
+  readonly tone?: 'knowledge' | 'success' | 'warning';
+}) {
+  const pct = Math.max(0, Math.min(100, Math.round((value / Math.max(1, max)) * 100)));
+  const fillClass =
+    tone === 'success'
+      ? 'bg-state-published'
+      : tone === 'warning'
+        ? 'bg-state-danger'
+        : 'glow-grad-knowledge';
+
+  return (
+    <div
+      role="progressbar"
+      aria-label={label ?? 'Progress'}
+      aria-valuenow={pct}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      className="h-2 w-full overflow-hidden rounded-full bg-surface-subtle"
+    >
+      <div
+        className={`h-full rounded-full transition-all duration-500 ${fillClass}`}
+        style={{ width: `${pct}%` }}
+      />
+    </div>
   );
 }
 
@@ -284,7 +376,7 @@ export function Field({ label, htmlFor, hint, error, required, children }: Field
   return (
     <FieldContext.Provider value={{ hasError: Boolean(error), describedBy }}>
       <div className="space-y-1.5">
-        <label htmlFor={htmlFor} className="block text-xs font-medium text-ink-secondary">
+        <label htmlFor={htmlFor} className="block text-xs font-semibold text-ink-secondary">
           {label}
           {required ? (
             <span className="ml-0.5 text-state-danger" aria-hidden="true">
@@ -428,7 +520,7 @@ export function Modal({
   return (
     <DialogDepthContext.Provider value={depth + 1}>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-[2px]"
         onMouseDown={(event) => {
           if (dismissible && closeOnBackdropClick && event.target === event.currentTarget) {
             onClose();
@@ -449,7 +541,7 @@ export function Modal({
         >
           <div className="flex items-start justify-between gap-4 border-b border-rule pb-4">
             <div className="min-w-0">
-              <h2 id={headingId} className="text-lg font-semibold tracking-tight text-ink">
+              <h2 id={headingId} className="text-lg font-bold tracking-tight text-ink">
                 {title}
               </h2>
               {description ? (
@@ -489,6 +581,7 @@ interface DrawerProps {
   readonly children: ReactNode;
   readonly footer?: ReactNode;
   readonly className?: string;
+  readonly tone?: 'light' | 'navy';
 }
 
 export function Drawer({
@@ -500,6 +593,7 @@ export function Drawer({
   children,
   footer,
   className = '',
+  tone = 'light',
 }: DrawerProps) {
   const depth = useContext(DialogDepthContext);
   const headingId = useId();
@@ -517,12 +611,18 @@ export function Drawer({
     return null;
   }
 
+  const isNavy = tone === 'navy';
+
   return (
     <DialogDepthContext.Provider value={depth + 1}>
       <div
         className={`fixed inset-0 z-50 flex ${side === 'right' ? 'justify-end' : 'justify-start'} ${className}`}
       >
-        <div className="fixed inset-0 bg-ink/45" onClick={onClose} aria-hidden="true" />
+        <div
+          className="fixed inset-0 bg-ink/50 backdrop-blur-[2px]"
+          onClick={onClose}
+          aria-hidden="true"
+        />
         <div
           ref={panelRef}
           id={id}
@@ -530,12 +630,27 @@ export function Drawer({
           aria-modal="true"
           aria-labelledby={headingId}
           tabIndex={-1}
-          className={`relative z-10 flex h-full w-[min(300px,88vw)] flex-col bg-surface shadow-[var(--shadow-elevated)] focus:outline-none ${
-            side === 'right' ? 'border-l border-rule' : 'border-r border-rule'
+          className={`relative z-10 flex h-full w-[min(300px,88vw)] flex-col shadow-[var(--shadow-elevated)] focus:outline-none ${
+            isNavy
+              ? 'glow-dark-surface bg-[var(--color-brand-navy)] text-white'
+              : 'bg-surface text-ink'
+          } ${
+            side === 'right'
+              ? `border-l ${isNavy ? 'border-white/15' : 'border-rule'}`
+              : `border-r ${isNavy ? 'border-white/15' : 'border-rule'}`
           }`}
         >
-          <div className="flex h-14 shrink-0 items-center justify-between border-b border-rule px-4">
-            <h2 id={headingId} className="font-display text-base font-bold tracking-tight text-ink">
+          <div
+            className={`flex h-16 shrink-0 items-center justify-between border-b px-4 ${
+              isNavy ? 'border-white/15' : 'border-rule'
+            }`}
+          >
+            <h2
+              id={headingId}
+              className={`font-display text-base font-bold tracking-tight ${
+                isNavy ? 'text-white' : 'text-ink'
+              }`}
+            >
               {title}
             </h2>
             <button
@@ -543,13 +658,21 @@ export function Drawer({
               data-dialog-close="true"
               onClick={onClose}
               aria-label={`Close ${title}`}
-              className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] text-muted transition-colors hover:bg-surface-subtle hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className={`flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] transition-colors ${
+                isNavy
+                  ? 'text-[#CBD5E1] hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-cyan)]'
+                  : 'text-muted hover:bg-surface-subtle hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+              }`}
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
           <div className="flex-1 overflow-y-auto">{children}</div>
-          {footer ? <div className="shrink-0 border-t border-rule p-4">{footer}</div> : null}
+          {footer ? (
+            <div className={`shrink-0 border-t p-4 ${isNavy ? 'border-white/15' : 'border-rule'}`}>
+              {footer}
+            </div>
+          ) : null}
         </div>
       </div>
     </DialogDepthContext.Provider>
@@ -631,7 +754,7 @@ export function InlineAlert({ tone, message, details, action }: InlineAlertProps
     tone === 'error'
       ? 'border-state-danger/35 bg-state-danger-tint text-state-danger'
       : tone === 'success'
-        ? 'border-accent/25 bg-accent-tint text-accent'
+        ? 'border-state-published/30 bg-state-published-tint text-state-published'
         : tone === 'warning'
           ? 'border-state-amber/35 bg-state-amber-tint text-state-amber'
           : 'border-rule bg-surface-subtle text-ink-secondary';
@@ -691,15 +814,19 @@ export function AccessDeniedState({
     <div
       role="region"
       aria-label="Access restriction"
-      className="flex flex-col items-center justify-center rounded-[var(--radius-surface)] border border-rule bg-surface px-6 py-14 text-center shadow-[var(--shadow-surface)]"
+      className="glow-glass-light flex flex-col items-center justify-center rounded-[var(--radius-surface)] px-6 py-14 text-center"
     >
-      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[var(--radius-control)] border border-rule bg-surface-subtle text-ink-secondary">
+      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-[var(--radius-control)] border border-accent/20 bg-accent-tint text-accent">
         <Lock className="h-4 w-4" aria-hidden="true" />
       </div>
-      <h1 className="text-lg font-semibold text-ink">{title}</h1>
+      <h1 className="text-lg font-bold text-ink">{title}</h1>
       <p className="mt-1.5 max-w-md text-sm text-muted">{description}</p>
       <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-        {!isAuthenticated ? <Button onClick={onSignIn}>Sign in to continue</Button> : null}
+        {!isAuthenticated ? (
+          <Button variant="gradient" onClick={onSignIn}>
+            Sign in to continue
+          </Button>
+        ) : null}
         {onGoHome ? (
           <Button variant={isAuthenticated ? 'primary' : 'secondary'} onClick={onGoHome}>
             Browse subjects

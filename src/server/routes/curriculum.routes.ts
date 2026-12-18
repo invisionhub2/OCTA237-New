@@ -95,7 +95,7 @@ export function createCurriculumRouter(container: ServerRuntimeContainer): Route
         category,
         search: typeof req.query.search === 'string' ? req.query.search : undefined,
         includeInactive: req.query.includeInactive === 'true',
-        actor: req.actor,
+        actor: req.actor ?? null,
       });
       res.json({ data: page });
     }),

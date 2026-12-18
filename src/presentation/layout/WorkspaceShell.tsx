@@ -39,17 +39,23 @@ import {
   InlineAlert,
   SkeletonRows,
 } from '../design-system/primitives.tsx';
-import { useAuth } from '../features/auth/AuthContext.tsx';
+import { useAuth, type AuthSessionSummary } from '../features/auth/AuthContext.tsx';
 import { AuthModal } from '../features/auth/AuthModal.tsx';
 import { PublicAuthView } from '../features/auth/PublicAuthView.tsx';
+import { LandingPage } from '../features/landing/LandingPage.tsx';
+import { PUBLIC_INFO_PAGES } from '../features/landing/landing-data.ts';
+import { PublicInfoView } from '../features/landing/PublicInfoView.tsx';
 import {
   WORKSPACE_ROUTES,
   buildAuthUrl,
+  buildInfoUrl,
   buildWorkspaceUrl,
+  getDefaultRouteForSession,
   getRouteDefinition,
   parseWorkspaceLocation,
   type NavSection,
   type PublicAuthViewKind,
+  type PublicInfoPageKind,
   type WorkspaceLocationState,
   type WorkspaceRoute,
 } from '../routing/workspace-routes.ts';
@@ -99,7 +105,7 @@ const NAV_SECTIONS: readonly NavSection[] = [
 
 function readBrowserLocation(): WorkspaceLocationState {
   if (typeof window === 'undefined') {
-    return { kind: 'matched', route: 'subjects', subjectId: null, versionId: null };
+    return { kind: 'landing', subjectId: null, versionId: null };
   }
   return parseWorkspaceLocation(window.location.pathname, window.location.search);
 }
@@ -112,6 +118,7 @@ interface PendingNavigation {
 export function WorkspaceShell() {
   const {
     user,
+    permissions,
     can,
     needsAdminBootstrap,
     isRestoringSession,
@@ -137,26 +144,30 @@ export function WorkspaceShell() {
   const commitLocation = useCallback(
     (nextLocation: WorkspaceLocationState, options?: { readonly replace?: boolean }) => {
       const nextUrl =
-        nextLocation.kind === 'matched'
-          ? buildWorkspaceUrl(nextLocation.route, {
-              subjectId: nextLocation.subjectId,
-              versionId: nextLocation.versionId,
-            })
-          : nextLocation.kind === 'auth'
-            ? buildAuthUrl(nextLocation.authView, nextLocation.token)
-            : (() => {
-                const params = new URLSearchParams();
-                if (nextLocation.subjectId) {
-                  params.set('subjectId', nextLocation.subjectId);
-                }
-                if (nextLocation.versionId) {
-                  params.set('versionId', nextLocation.versionId);
-                }
-                const query = params.toString();
-                return query
-                  ? `${nextLocation.requestedPath}?${query}`
-                  : nextLocation.requestedPath;
-              })();
+        nextLocation.kind === 'landing'
+          ? '/'
+          : nextLocation.kind === 'info'
+            ? buildInfoUrl(nextLocation.infoPage)
+            : nextLocation.kind === 'matched'
+              ? buildWorkspaceUrl(nextLocation.route, {
+                  subjectId: nextLocation.subjectId,
+                  versionId: nextLocation.versionId,
+                })
+              : nextLocation.kind === 'auth'
+                ? buildAuthUrl(nextLocation.authView, nextLocation.token)
+                : (() => {
+                    const params = new URLSearchParams();
+                    if (nextLocation.subjectId) {
+                      params.set('subjectId', nextLocation.subjectId);
+                    }
+                    if (nextLocation.versionId) {
+                      params.set('versionId', nextLocation.versionId);
+                    }
+                    const query = params.toString();
+                    return query
+                      ? `${nextLocation.requestedPath}?${query}`
+                      : nextLocation.requestedPath;
+                  })();
 
       if (typeof window !== 'undefined') {
         const currentFull = `${window.location.pathname}${window.location.search}`;
@@ -243,6 +254,15 @@ export function WorkspaceShell() {
     if (typeof document === 'undefined') {
       return;
     }
+    if (locationState.kind === 'landing') {
+      document.title = 'OCTA237 — JAMB Examination Intelligence Platform';
+      return;
+    }
+    if (locationState.kind === 'info') {
+      const infoTitle = PUBLIC_INFO_PAGES[locationState.infoPage].title;
+      document.title = `${infoTitle} — OCTA237`;
+      return;
+    }
     if (locationState.kind === 'not-found') {
       document.title = 'Page Not Found — JAMB Examination Intelligence Platform';
       return;
@@ -256,7 +276,7 @@ export function WorkspaceShell() {
             : locationState.authView === 'verify-email'
               ? 'Verify Email'
               : 'Sign In';
-      document.title = `${authTitle} — JAMB Examination Intelligence Platform`;
+      document.title = `${authTitle} — OCTA237`;
       return;
     }
     const def = getRouteDefinition(locationState.route);
@@ -316,6 +336,46 @@ export function WorkspaceShell() {
     [selectedSubjectId, selectedVersionId, shouldGuardCbtExit, commitLocation],
   );
 
+  const navigateToLanding = useCallback(() => {
+    const targetLocation: WorkspaceLocationState = {
+      kind: 'landing',
+      subjectId: null,
+      versionId: null,
+    };
+    if (shouldGuardCbtExit(targetLocation)) {
+      setPendingNav({ target: targetLocation, replaceHistoryOnConfirm: false });
+      setMobileMenuOpen(false);
+      return;
+    }
+    commitLocation(targetLocation);
+  }, [shouldGuardCbtExit, commitLocation]);
+
+  const navigateToInfo = useCallback(
+    (infoPage: PublicInfoPageKind) => {
+      const targetLocation: WorkspaceLocationState = {
+        kind: 'info',
+        infoPage,
+        subjectId: null,
+        versionId: null,
+      };
+      if (shouldGuardCbtExit(targetLocation)) {
+        setPendingNav({ target: targetLocation, replaceHistoryOnConfirm: false });
+        setMobileMenuOpen(false);
+        return;
+      }
+      commitLocation(targetLocation);
+    },
+    [shouldGuardCbtExit, commitLocation],
+  );
+
+  const handleAuthSuccessRedirect = useCallback(
+    (session: AuthSessionSummary) => {
+      const nextRoute = getDefaultRouteForSession(session.user.role, session.permissions);
+      navigateTo(nextRoute, { subjectId: null, versionId: null, replace: true });
+    },
+    [navigateTo],
+  );
+
   const handleLogout = useCallback(async () => {
     setHasActiveCbtSession(false);
     setPendingNav(null);
@@ -356,7 +416,9 @@ export function WorkspaceShell() {
     const items = WORKSPACE_ROUTES.filter((item) => item.section === sectionTitle);
     return (
       <div key={sectionTitle}>
-        <p className="px-3 text-xs font-semibold text-muted">{sectionTitle}</p>
+        <p className="px-3 text-[11px] font-bold uppercase tracking-wider text-[#94A3B8]">
+          {sectionTitle}
+        </p>
         <ul className="mt-1.5 space-y-0.5">
           {items.map((item) => {
             const Icon = ROUTE_ICONS[item.id];
@@ -385,20 +447,25 @@ export function WorkspaceShell() {
                   }}
                   aria-current={isActive ? 'page' : undefined}
                   aria-label={isLocked ? `${item.label} (locked)` : item.label}
-                  className={`flex w-full items-center justify-between gap-2.5 rounded-[var(--radius-control)] px-3 py-2 text-sm whitespace-nowrap transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+                  className={`flex w-full items-center justify-between gap-2.5 rounded-[var(--radius-control)] border px-3 py-2 text-sm whitespace-nowrap transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-cyan)] ${
                     isActive
-                      ? 'bg-accent-tint font-semibold text-accent'
+                      ? 'border-white/20 bg-white/15 font-semibold text-white shadow-[var(--shadow-surface)]'
                       : isLocked
-                        ? 'text-muted hover:bg-surface-subtle hover:text-ink-secondary'
-                        : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink'
+                        ? 'border-transparent text-[#94A3B8] hover:bg-white/10 hover:text-white'
+                        : 'border-transparent text-[#E2E8F0] hover:bg-white/10 hover:text-white'
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
-                    <Icon className="h-4 w-4 shrink-0" aria-hidden={true} />
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        isActive ? 'text-[var(--color-brand-cyan)]' : ''
+                      }`}
+                      aria-hidden={true}
+                    />
                     <span className="truncate">{item.label}</span>
                   </span>
                   {isLocked ? (
-                    <Lock className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden={true} />
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" aria-hidden={true} />
                   ) : null}
                 </a>
               </li>
@@ -413,11 +480,11 @@ export function WorkspaceShell() {
     user ? (
       <div className="space-y-3">
         <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-ink">{user.fullName}</p>
-          <p className="truncate text-xs text-muted">
+          <p className="truncate text-sm font-semibold text-white">{user.fullName}</p>
+          <p className="truncate text-xs text-[#CBD5E1]">
             {ROLE_LABELS[user.role]} · {user.email}
           </p>
-          <p className="mt-0.5 truncate text-xs text-ink-secondary">
+          <p className="mt-0.5 truncate text-xs text-[#CBD5E1]">
             {user.role === Role.STUDENT ? 'Student Workspace' : 'Administrator Workspace'}
             {user.emailVerified === false ? (
               <>
@@ -428,7 +495,7 @@ export function WorkspaceShell() {
                     e.preventDefault();
                     navigateToAuth('verify-email');
                   }}
-                  className="font-medium text-accent hover:underline"
+                  className="font-semibold text-[var(--color-brand-amber)] hover:underline"
                 >
                   Verify email
                 </a>
@@ -437,9 +504,9 @@ export function WorkspaceShell() {
           </p>
         </div>
         <Button
-          variant="secondary"
+          variant="ghost"
           size="sm"
-          className="w-full"
+          className="w-full border border-white/25 bg-white/10 text-white hover:border-white/40 hover:bg-white/20 hover:text-white"
           onClick={() => void handleLogout()}
         >
           <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
@@ -447,11 +514,200 @@ export function WorkspaceShell() {
         </Button>
       </div>
     ) : (
-      <Button variant="secondary" size="sm" className="w-full" onClick={openAuthModal}>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="w-full border border-white/25 bg-white/10 text-white hover:border-white/40 hover:bg-white/20 hover:text-white"
+        onClick={openAuthModal}
+      >
         <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
         {needsAdminBootstrap ? 'Admin setup / Sign in' : 'Sign in'}
       </Button>
     );
+
+  const defaultDashboardRoute = user
+    ? getDefaultRouteForSession(user.role, permissions)
+    : 'subjects';
+
+  if (locationState.kind === 'landing') {
+    return (
+      <>
+        <LandingPage
+          defaultDashboardRoute={defaultDashboardRoute}
+          onNavigateWorkspace={(route, context) =>
+            navigateTo(route, { subjectId: context?.subjectId ?? null, versionId: null })
+          }
+          onNavigateAuth={(authView) => navigateToAuth(authView)}
+          onNavigateInfo={navigateToInfo}
+          onLogout={handleLogout}
+        />
+        <AuthModal />
+      </>
+    );
+  }
+
+  if (locationState.kind === 'auth' || locationState.kind === 'info') {
+    return (
+      <div className="glow-grad-atmospheric flex min-h-screen flex-col overflow-x-clip text-ink">
+        <a
+          href="#main-content"
+          onClick={(e) => {
+            e.preventDefault();
+            mainRef.current?.focus();
+          }}
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-lg focus:bg-[var(--color-brand-amber)] focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:text-[var(--color-brand-navy)]"
+        >
+          Skip to main content
+        </a>
+
+        <header className="glow-dark-surface border-b border-white/15 bg-[var(--color-brand-navy)]/95 text-white backdrop-blur-md">
+          <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+            <a
+              href="/"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateToLanding();
+              }}
+              className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap"
+            >
+              OCTA237
+            </a>
+
+            <nav aria-label="Public page navigation" className="flex items-center gap-3 sm:gap-5">
+              <a
+                href="/subjects"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateTo('subjects');
+                }}
+                className="hidden text-sm font-medium text-[#CBD5E1] hover:text-white sm:inline-block"
+              >
+                Explore subjects
+              </a>
+              {user ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo(defaultDashboardRoute)}
+                    className="glow-grad-achievement inline-flex min-h-[40px] items-center justify-center rounded-lg px-4 py-2 text-sm font-bold text-[var(--color-brand-navy)] whitespace-nowrap hover:brightness-105"
+                  >
+                    Open dashboard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-white/25 px-3 py-2 text-sm font-semibold text-white whitespace-nowrap hover:bg-white/10"
+                  >
+                    Sign out
+                  </button>
+                </>
+              ) : (
+                <>
+                  {locationState.kind === 'auth' && locationState.authView === 'login' ? null : (
+                    <a
+                      href="/login"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigateToAuth('login');
+                      }}
+                      className="inline-flex min-h-[40px] items-center justify-center px-3 py-2 text-sm font-semibold text-white whitespace-nowrap hover:text-[var(--color-brand-amber)]"
+                    >
+                      Log in
+                    </a>
+                  )}
+                  {locationState.kind === 'auth' && locationState.authView === 'register' ? null : (
+                    <a
+                      href="/signup"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigateToAuth('register');
+                      }}
+                      className="glow-grad-achievement inline-flex min-h-[40px] items-center justify-center rounded-lg px-4 py-2 text-sm font-bold text-[var(--color-brand-navy)] whitespace-nowrap hover:brightness-105"
+                    >
+                      Start free
+                    </a>
+                  )}
+                </>
+              )}
+            </nav>
+          </div>
+        </header>
+
+        <main
+          id="main-content"
+          ref={mainRef}
+          tabIndex={-1}
+          className="flex flex-1 flex-col justify-center px-4 py-10 focus:outline-none sm:px-6"
+        >
+          {sessionError ? (
+            <div className="mx-auto mb-6 w-full max-w-4xl">
+              <InlineAlert
+                tone="warning"
+                message={sessionError}
+                action={
+                  <Button variant="secondary" size="sm" onClick={clearSessionError}>
+                    Dismiss
+                  </Button>
+                }
+              />
+            </div>
+          ) : null}
+
+          {locationState.kind === 'auth' ? (
+            <PublicAuthView
+              key={locationState.authView}
+              view={locationState.authView}
+              initialToken={locationState.token}
+              onNavigateAuth={navigateToAuth}
+              onSuccessRedirect={handleAuthSuccessRedirect}
+            />
+          ) : (
+            <PublicInfoView kind={locationState.infoPage} onBackHome={navigateToLanding} />
+          )}
+        </main>
+
+        <footer className="glow-dark-surface border-t border-white/15 bg-[var(--color-brand-navy)] py-6 text-white">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 text-xs text-[#CBD5E1] sm:px-6 lg:px-8">
+            <p>© 2026 OCTA237. All rights reserved.</p>
+            <div className="flex flex-wrap gap-4">
+              <a
+                href="/about"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateToInfo('about');
+                }}
+                className="hover:text-white"
+              >
+                About
+              </a>
+              <a
+                href="/privacy"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateToInfo('privacy');
+                }}
+                className="hover:text-white"
+              >
+                Privacy
+              </a>
+              <a
+                href="/terms"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateToInfo('terms');
+                }}
+                className="hover:text-white"
+              >
+                Terms
+              </a>
+            </div>
+          </div>
+        </footer>
+
+        <AuthModal />
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
@@ -466,19 +722,22 @@ export function WorkspaceShell() {
         Skip to main content
       </a>
 
-      {/* Desktop Sidebar (248px fixed) */}
-      <aside className="hidden w-[248px] shrink-0 flex-col border-r border-rule bg-surface lg:flex">
-        <div className="flex h-16 items-center border-b border-rule px-5">
+      {/* Midnight Navy Desktop Sidebar (248px fixed) */}
+      <aside className="glow-dark-surface hidden w-[248px] shrink-0 flex-col border-r border-white/15 bg-[var(--color-brand-navy)] text-white lg:flex">
+        <div className="flex h-16 items-center justify-between border-b border-white/15 px-5">
           <a
             href="/subjects"
             onClick={(e) => {
               e.preventDefault();
               navigateTo('subjects');
             }}
-            className="font-display text-base font-bold tracking-tight text-ink whitespace-nowrap rounded-[var(--radius-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap rounded-[var(--radius-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-cyan)]"
           >
-            JAMB Intelligence
+            OCTA237
           </a>
+          <span className="rounded bg-white/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#A5F3FC]">
+            UTME
+          </span>
         </div>
 
         <nav
@@ -488,14 +747,15 @@ export function WorkspaceShell() {
           {NAV_SECTIONS.map((section) => renderNavSection(section))}
         </nav>
 
-        <div className="border-t border-rule p-4">{renderUserFooter()}</div>
+        <div className="border-t border-white/15 p-4">{renderUserFooter()}</div>
       </aside>
 
-      {/* Accessible Mobile Navigation Drawer */}
+      {/* Accessible Midnight Navy Mobile Navigation Drawer */}
       <Drawer
         id="mobile-workspace-nav"
         open={mobileMenuOpen}
-        title="JAMB Intelligence"
+        title="OCTA237 Workspace"
+        tone="navy"
         onClose={() => setMobileMenuOpen(false)}
         className="lg:hidden"
         footer={renderUserFooter()}
@@ -507,7 +767,7 @@ export function WorkspaceShell() {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-rule bg-surface px-4 sm:px-8">
+        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-rule bg-white/85 px-4 backdrop-blur-md sm:px-8">
           <div className="flex min-w-0 items-center gap-3">
             <button
               ref={drawerTriggerRef}
@@ -522,27 +782,13 @@ export function WorkspaceShell() {
             </button>
             <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm truncate">
               <span className="text-muted whitespace-nowrap">
-                {locationState.kind === 'auth'
-                  ? 'Account'
-                  : activeNavDef
-                    ? activeNavDef.section
-                    : 'Navigation'}
+                {activeNavDef ? activeNavDef.section : 'Navigation'}
               </span>
               <span className="text-rule-strong" aria-hidden="true">
                 /
               </span>
-              <span className="font-medium text-ink truncate whitespace-nowrap">
-                {locationState.kind === 'auth'
-                  ? locationState.authView === 'register'
-                    ? 'Create Account'
-                    : locationState.authView === 'forgot-password'
-                      ? 'Password Recovery'
-                      : locationState.authView === 'verify-email'
-                        ? 'Verify Email'
-                        : 'Sign In'
-                  : activeNavDef
-                    ? activeNavDef.label
-                    : 'Not Found'}
+              <span className="font-semibold text-ink truncate whitespace-nowrap">
+                {activeNavDef ? activeNavDef.label : 'Not Found'}
               </span>
             </nav>
           </div>
@@ -551,12 +797,12 @@ export function WorkspaceShell() {
             <OfflineIndicator />
             <PWAInstallButton />
             {currentRoute === 'subjects' && can(Permission.SUBJECT_WRITE) ? (
-              <Button size="sm" onClick={() => setIsCreateSubjectOpen(true)}>
+              <Button variant="gradient" size="sm" onClick={() => setIsCreateSubjectOpen(true)}>
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add subject
               </Button>
-            ) : !user && locationState.kind !== 'auth' ? (
-              <Button size="sm" onClick={openAuthModal}>
+            ) : !user ? (
+              <Button variant="gradient" size="sm" onClick={openAuthModal}>
                 {needsAdminBootstrap ? 'Set up admin' : 'Sign in'}
               </Button>
             ) : null}
@@ -583,6 +829,46 @@ export function WorkspaceShell() {
             </div>
           ) : null}
 
+          {user &&
+          user.role === Role.STUDENT &&
+          !hasActiveCbtSession &&
+          !isRouteLocked &&
+          (currentRoute === 'cbt' ||
+            currentRoute === 'mastery' ||
+            currentRoute === 'analytics' ||
+            currentRoute === 'billing') ? (
+            <div className="glow-dark-surface glow-grad-brand mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/15 px-5 py-3.5 text-white shadow-[var(--shadow-gloss)]">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#A5F3FC]">
+                  {ROLE_LABELS[user.role]} Study Workspace
+                </p>
+                <p className="text-sm font-bold text-white">
+                  Ready to build momentum, {user.fullName.split(' ')[0]}?
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {currentRoute !== 'cbt' ? (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('cbt')}
+                    className="glow-grad-achievement inline-flex min-h-[34px] items-center justify-center rounded-lg px-3 py-1.5 text-xs font-bold text-[var(--color-brand-navy)] hover:brightness-105"
+                  >
+                    Launch CBT
+                  </button>
+                ) : null}
+                {currentRoute !== 'mastery' ? (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('mastery')}
+                    className="inline-flex min-h-[34px] items-center justify-center rounded-lg border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
+                  >
+                    View Mastery Plan
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           {locationState.kind === 'not-found' ? (
             <EmptyState
               title={`Page not found (${locationState.requestedPath})`}
@@ -595,13 +881,6 @@ export function WorkspaceShell() {
                   </Button>
                 </div>
               }
-            />
-          ) : locationState.kind === 'auth' ? (
-            <PublicAuthView
-              view={locationState.authView}
-              initialToken={locationState.token}
-              onNavigateAuth={navigateToAuth}
-              onSuccessRedirect={() => navigateTo('subjects', { replace: true })}
             />
           ) : requiresAuthCheck && isRestoringSession ? (
             <SkeletonRows rows={6} columns={4} label="Verifying session..." />

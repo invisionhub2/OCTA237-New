@@ -21,8 +21,21 @@ afterEach(() => {
 describe('URL Routing & WorkspaceShell Navigation', () => {
   it('parses deep links, root route, query parameters, and unknown routes cleanly', () => {
     assert.deepEqual(parseWorkspaceLocation('/', ''), {
+      kind: 'landing',
+      subjectId: null,
+      versionId: null,
+    });
+
+    assert.deepEqual(parseWorkspaceLocation('/subjects', ''), {
       kind: 'matched',
       route: 'subjects',
+      subjectId: null,
+      versionId: null,
+    });
+
+    assert.deepEqual(parseWorkspaceLocation('/about', ''), {
+      kind: 'info',
+      infoPage: 'about',
       subjectId: null,
       versionId: null,
     });

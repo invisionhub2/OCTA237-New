@@ -88,6 +88,7 @@ const APPROVED_PRESENTATION_EXTERNAL = new Set<string>([
   'lucide-react',
   'motion',
   'katex',
+  'three',
   'virtual:pwa-register',
 ]);
 const APPROVED_SERVER_EXTERNAL = new Set<string>([

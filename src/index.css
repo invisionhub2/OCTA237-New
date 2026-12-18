@@ -1,46 +1,63 @@
 @import 'tailwindcss';
 
 /* ============================================================================
- * Design Token System — JAMB Examination Intelligence Platform (Phase 4)
- * 60% Cool Neutral Canvas | 30% Crisp Structural Surfaces | 10% Emerald Accent
+ * Design Token System — OCTA237 Scholar Glow Identity
+ * Primary: Midnight Navy #172554 · Deep Indigo #3730A3 · Royal Blue #3B82F6
+ * Accents: Cyan #22D3EE · Violet #7957D5 · Learning Amber #F4B860
+ * Semantic: Success Green #16845B · Error Rose #C94F62 / WCAG AA Ink #B43B50
  * ============================================================================ */
 @theme {
-  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  --font-sans: 'Public Sans', system-ui, -apple-system, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Public Sans', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Public Sans', 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
 
-  /* Neutrals (cool tint, < 5% saturation, >= 4.5:1 WCAG AA text contrast) */
-  --color-canvas: #f7f8f9;
+  /* Core Brand Palette */
+  --color-brand-navy: #172554;
+  --color-brand-indigo: #3730a3;
+  --color-brand-blue: #3b82f6;
+  --color-brand-cyan: #22d3ee;
+  --color-brand-cyan-ink: #0e7490;
+  --color-brand-violet: #7957d5;
+  --color-brand-amber: #f4b860;
+  --color-brand-amber-ink: #925600;
+  --color-brand-green: #16845b;
+  --color-brand-rose: #c94f62;
+
+  /* Neutrals (Soft Blue White canvas + Cool Indigo Surfaces, WCAG AA >= 4.5:1) */
+  --color-canvas: #f4f6ff;
   --color-surface: #ffffff;
-  --color-surface-subtle: #f1f3f5;
-  --color-ink: #111827;
-  --color-ink-secondary: #374151;
-  --color-muted: #505967;
-  --color-rule: #e2e6ea;
-  --color-rule-strong: #858e9a;
+  --color-surface-subtle: #eef2ff;
+  --color-ink: #172554;
+  --color-ink-secondary: #334155;
+  --color-muted: #526075;
+  --color-rule: #dbe3fa;
+  --color-rule-strong: #94a3c8;
 
-  /* Brand Accent (10% budget) */
-  --color-accent: #0b4f3a;
-  --color-accent-hover: #083d2d;
-  --color-accent-tint: #eef5f2;
+  /* Primary Interactive Accent (Deep Indigo) */
+  --color-accent: #3730a3;
+  --color-accent-hover: #2d268c;
+  --color-accent-tint: #eef2ff;
 
-  /* Semantic States (high-contrast text + paired soft surface tint) */
-  --color-state-published: #166534;
-  --color-state-published-tint: #f0fdf4;
-  --color-state-draft: #92400e;
+  /* Semantic States */
+  --color-state-published: #147a54;
+  --color-state-published-tint: #ecfdf5;
+  --color-state-draft: #925600;
   --color-state-draft-tint: #fef3c7;
-  --color-state-amber: #92400e;
+  --color-state-amber: #925600;
   --color-state-amber-tint: #fef3c7;
   --color-state-archived: #475569;
-  --color-state-danger: #b91c1c;
-  --color-state-danger-tint: #fef2f2;
+  --color-state-danger: #b43b50;
+  --color-state-danger-tint: #fff1f3;
 
-  /* Spacing, Radii, Elevation & Motion */
-  --radius-control: 6px;
-  --radius-surface: 8px;
-  --radius-modal: 10px;
-  --shadow-surface: 0 1px 2px 0 rgb(17 24 39 / 0.04);
-  --shadow-elevated: 0 14px 34px -10px rgb(17 24 39 / 0.18), 0 4px 12px -4px rgb(17 24 39 / 0.08);
+  /* Radii, Elevation & Motion */
+  --radius-control: 8px;
+  --radius-surface: 12px;
+  --radius-modal: 14px;
+  --shadow-surface: 0 1px 3px 0 rgb(23 37 84 / 0.06), 0 1px 2px -1px rgb(23 37 84 / 0.04);
+  --shadow-gloss: 0 10px 30px -10px rgb(23 37 84 / 0.16), inset 0 1px 0 0 rgb(255 255 255 / 0.65);
+  --shadow-gloss-dark:
+    0 18px 42px -12px rgb(15 23 42 / 0.45), inset 0 1px 0 0 rgb(255 255 255 / 0.22);
+  --shadow-elevated: 0 20px 44px -12px rgb(23 37 84 / 0.22), 0 6px 16px -4px rgb(23 37 84 / 0.1);
   --ease-settle: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -58,6 +75,8 @@
   body {
     margin: 0;
     min-height: 100vh;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
   }
 
   h1,
@@ -88,4 +107,61 @@
       scroll-behavior: auto !important;
     }
   }
+}
+
+/* ============================================================================
+ * Scholar Glow Reusable Gradient & Glossy Surface System
+ * ============================================================================ */
+
+/* Gradient A: Primary Brand Gradient (Midnight Navy -> Deep Indigo -> Royal Blue -> Deep Cyan) */
+.glow-grad-brand {
+  background: linear-gradient(135deg, #172554 0%, #27227a 40%, #1d4ed8 76%, #0e7490 100%);
+}
+
+/* Gradient B: Learning Gradient (Deep Indigo -> Indigo -> Soft Violet) */
+.glow-grad-learning {
+  background: linear-gradient(135deg, #27227a 0%, #3730a3 52%, #6344c6 100%);
+}
+
+/* Gradient C: Atmospheric Gradient (Pale Blue -> Lavender White -> Pale Cyan) */
+.glow-grad-atmospheric {
+  background: linear-gradient(180deg, #eef2ff 0%, #f4f6ff 56%, #ecfeff 100%);
+}
+
+/* Gradient D: Knowledge Gradient (Deep Blue -> Ocean Teal -> Deep Cyan) */
+.glow-grad-knowledge {
+  background: linear-gradient(135deg, #172554 0%, #1e40af 48%, #0f766e 100%);
+}
+
+/* Gradient E: Warm Achievement Accent (Learning Amber -> Soft Gold) */
+.glow-grad-achievement {
+  background: linear-gradient(135deg, #f4b860 0%, #fad689 100%);
+}
+
+/* Glossy Translucent Light Surface */
+.glow-glass-light {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.92) 0%, rgb(244 246 255 / 0.86) 100%);
+  border: 1px solid rgb(55 48 163 / 0.14);
+  box-shadow: var(--shadow-gloss);
+  backdrop-filter: blur(12px);
+}
+
+/* Glossy Translucent Dark Surface (on Hero / Brand Gradient backgrounds) */
+.glow-glass-dark {
+  background: linear-gradient(180deg, rgb(23 37 84 / 0.84) 0%, rgb(23 37 84 / 0.72) 100%);
+  border: 1px solid rgb(255 255 255 / 0.2);
+  box-shadow: var(--shadow-gloss-dark);
+  backdrop-filter: blur(14px);
+}
+
+/* Gradient Highlight Border Frame */
+.glow-gradient-frame {
+  background: linear-gradient(135deg, rgb(59 130 246 / 0.35), rgb(34 211 238 / 0.35));
+  padding: 1px;
+}
+
+/* Focus visibility override on dark brand gradient sections */
+.glow-dark-surface :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-brand-cyan);
+  outline-offset: 2px;
 }
